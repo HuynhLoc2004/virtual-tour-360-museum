@@ -354,6 +354,9 @@ export const AdminAIAssistantSettingsTab: React.FC = () => {
           <div style={{ position: 'relative', width: '100%' }}>
             <input
               type={showApiKey ? 'text' : 'password'}
+              name="ai_api_key_field"
+              autoComplete="new-password"
+              data-lpignore="true"
               className="input-field"
               value={apiKeyInput}
               onChange={(e) => {
