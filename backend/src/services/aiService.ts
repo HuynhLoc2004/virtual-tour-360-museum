@@ -404,13 +404,14 @@ DỮ LIỆU THỰC TẾ TỪ CƠ SỞ DỮ LIỆU BẢO TÀNG:
 ${contextText}
 `.trim();
 
-          const primaryModel = aiSettings.modelName || 'gemini-2.5-flash';
+          const primaryModel = aiSettings.modelName || 'gemini-3.5-flash-lite';
           const fallbackChain = Array.from(
             new Set([
               primaryModel,
+              'gemini-3.5-flash-lite',
+              'gemini-3.8-flash',
               'gemini-2.5-flash',
               'gemini-2.5-flash-lite',
-              'gemini-2.0-flash',
             ])
           );
 
@@ -434,8 +435,9 @@ ${contextText}
             if (reply) break;
             const candidateEndpoints = buildGeminiEndpoints(candidateModel, apiKey);
 
+            let modelNotFound = false;
             for (const candidateEndpoint of candidateEndpoints) {
-              if (reply) break;
+              if (reply || modelNotFound) break;
               for (let attempt = 0; attempt < 2; attempt++) {
                 const response = await fetch(candidateEndpoint, {
                   method: 'POST',
@@ -469,6 +471,12 @@ ${contextText}
                 const errBody = await response.text();
                 console.warn(`[Gemini API Error ${response.status}] model=${candidateModel} (attempt ${attempt + 1}):`, errBody);
 
+                // Nếu lỗi 404 (model không tồn tại/đã ngưng hỗ trợ cho key mới), chuyển thẳng sang model kế tiếp trong fallbackChain
+                if (response.status === 404) {
+                  modelNotFound = true;
+                  break;
+                }
+
                 // Retry 1 lần với backoff ngắn nếu gặp 503 (quá tải tạm thời) hoặc 429 (giới hạn tần suất), sau đó chuyển model dự phòng
                 if ((response.status === 503 || response.status === 429) && attempt === 0) {
                   await new Promise((r) => setTimeout(r, 700));
@@ -476,6 +484,7 @@ ${contextText}
                 }
                 break;
               }
+              if (reply) break;
             }
           }
         } catch (fetchErr: any) {
