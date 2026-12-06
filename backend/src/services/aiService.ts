@@ -277,12 +277,18 @@ function evaluateSafetyAndScope(userMessage: string): SafetyCheckResult {
   return { action: 'allow' };
 }
 
-function buildGeminiEndpoint(model: string, apiKey: string): string {
+function buildGeminiEndpoints(model: string, apiKey: string): string[] {
   const encodedModel = encodeURIComponent(model);
+  const aiStudioUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodedModel}:generateContent`;
   if (apiKey.startsWith('AQ.')) {
-    return `https://aiplatform.googleapis.com/v1/publishers/google/models/${encodedModel}:generateContent?key=${apiKey}`;
+    // Google AI Studio giờ cấp key dạng AQ.Ab8... cho generativelanguage.googleapis.com (qua header x-goog-api-key);
+    // nếu là key Vertex AI Express thì fallback sang aiplatform.googleapis.com.
+    return [
+      aiStudioUrl,
+      `https://aiplatform.googleapis.com/v1/publishers/google/models/${encodedModel}:generateContent?key=${apiKey}`
+    ];
   }
-  return `https://generativelanguage.googleapis.com/v1beta/models/${encodedModel}:generateContent?key=${apiKey}`;
+  return [aiStudioUrl];
 }
 
 /**
@@ -426,44 +432,50 @@ ${contextText}
 
           for (const candidateModel of fallbackChain) {
             if (reply) break;
-            const candidateEndpoint = buildGeminiEndpoint(candidateModel, apiKey);
+            const candidateEndpoints = buildGeminiEndpoints(candidateModel, apiKey);
 
-            for (let attempt = 0; attempt < 2; attempt++) {
-              const response = await fetch(candidateEndpoint, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: requestBody,
-                signal: AbortSignal.timeout(12000)
-              });
+            for (const candidateEndpoint of candidateEndpoints) {
+              if (reply) break;
+              for (let attempt = 0; attempt < 2; attempt++) {
+                const response = await fetch(candidateEndpoint, {
+                  method: 'POST',
+                  headers: {
+                    'Content-Type': 'application/json',
+                    'x-goog-api-key': apiKey
+                  },
+                  body: requestBody,
+                  signal: AbortSignal.timeout(12000)
+                });
 
-              if (response.ok) {
-                const data: any = await response.json();
-                const rawReply = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-                reply = rawReply
-                  .replace(/\*\*(.*?)\*\*/g, '$1')
-                  .replace(/^\s*\*\s+/gm, '• ')
-                  .trim();
-                if (reply) {
-                  usedGemini = true;
-                  if (candidateModel !== primaryModel) {
-                    console.info(`[Gemini Fallback Success] ${primaryModel} -> ${candidateModel}`);
+                if (response.ok) {
+                  const data: any = await response.json();
+                  const rawReply = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+                  reply = rawReply
+                    .replace(/\*\*(.*?)\*\*/g, '$1')
+                    .replace(/^\s*\*\s+/gm, '• ')
+                    .trim();
+                  if (reply) {
+                    usedGemini = true;
+                    if (candidateModel !== primaryModel) {
+                      console.info(`[Gemini Fallback Success] ${primaryModel} -> ${candidateModel}`);
+                    }
+                    break;
+                  } else {
+                    console.warn('[Gemini Warning] Phản hồi 200 OK nhưng nội dung text rỗng:', JSON.stringify(data).slice(0, 300));
+                    break;
                   }
-                  break;
-                } else {
-                  console.warn('[Gemini Warning] Phản hồi 200 OK nhưng nội dung text rỗng:', JSON.stringify(data).slice(0, 300));
-                  break;
                 }
-              }
 
-              const errBody = await response.text();
-              console.warn(`[Gemini API Error ${response.status}] model=${candidateModel} (attempt ${attempt + 1}):`, errBody);
+                const errBody = await response.text();
+                console.warn(`[Gemini API Error ${response.status}] model=${candidateModel} (attempt ${attempt + 1}):`, errBody);
 
-              // Retry 1 lần với backoff ngắn nếu gặp 503 (quá tải tạm thời) hoặc 429 (giới hạn tần suất), sau đó chuyển model dự phòng
-              if ((response.status === 503 || response.status === 429) && attempt === 0) {
-                await new Promise((r) => setTimeout(r, 700));
-                continue;
+                // Retry 1 lần với backoff ngắn nếu gặp 503 (quá tải tạm thời) hoặc 429 (giới hạn tần suất), sau đó chuyển model dự phòng
+                if ((response.status === 503 || response.status === 429) && attempt === 0) {
+                  await new Promise((r) => setTimeout(r, 700));
+                  continue;
+                }
+                break;
               }
-              break;
             }
           }
         } catch (fetchErr: any) {
@@ -574,41 +586,48 @@ export async function testAIModelConnection(
   }
 
   try {
-    const endpoint = buildGeminiEndpoint(cleanModel, cleanKey);
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [{ role: 'user', parts: [{ text: 'Trả lời đúng 1 từ duy nhất: OK' }] }],
-        generationConfig: { maxOutputTokens: 10 }
-      }),
-      signal: AbortSignal.timeout(8000)
-    });
+    const endpoints = buildGeminiEndpoints(cleanModel, cleanKey);
+    let lastErrorMsg = 'Không thể kết nối đến máy chủ AI';
+    for (const endpoint of endpoints) {
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': cleanKey
+        },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: [{ text: 'Trả lời đúng 1 từ duy nhất: OK' }] }],
+          generationConfig: { maxOutputTokens: 10 }
+        }),
+        signal: AbortSignal.timeout(8000)
+      });
 
-    const latencyMs = Date.now() - start;
+      const latencyMs = Date.now() - start;
 
-    if (res.ok) {
-      const data: any = await res.json();
-      const snippet = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || 'OK';
-      return {
-        success: true,
-        latencyMs,
-        message: `Kết nối thành công tới model "${cleanModel}" (${latencyMs}ms)`,
-        responseSnippet: snippet
-      };
-    } else {
-      const errText = await res.text();
-      let errorMsg = `Mã lỗi HTTP ${res.status}`;
-      try {
-        const parsed = JSON.parse(errText);
-        if (parsed?.error?.message) errorMsg = parsed.error.message;
-      } catch {}
-      return {
-        success: false,
-        latencyMs,
-        message: `Máy chủ AI từ chối: ${errorMsg}`
-      };
+      if (res.ok) {
+        const data: any = await res.json();
+        const snippet = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || 'OK';
+        return {
+          success: true,
+          latencyMs,
+          message: `Kết nối thành công tới model "${cleanModel}" (${latencyMs}ms)`,
+          responseSnippet: snippet
+        };
+      } else {
+        const errText = await res.text();
+        lastErrorMsg = `Mã lỗi HTTP ${res.status}`;
+        try {
+          const parsed = JSON.parse(errText);
+          if (parsed?.error?.message) lastErrorMsg = parsed.error.message;
+        } catch {}
+      }
     }
+
+    return {
+      success: false,
+      latencyMs: Date.now() - start,
+      message: `Máy chủ AI từ chối: ${lastErrorMsg}`
+    };
   } catch (err: any) {
     const latencyMs = Date.now() - start;
     return {
