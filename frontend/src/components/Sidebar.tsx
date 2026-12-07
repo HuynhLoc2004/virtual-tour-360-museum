@@ -16,6 +16,7 @@ interface SidebarProps {
   supportUnreadCount?: number;
   homepageSection?: string;
   onHomepageSectionChange?: (sectionId: string) => void;
+  userRole?: string;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -27,8 +28,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
   roomCount,
   supportUnreadCount = 0,
   homepageSection,
-  onHomepageSectionChange
+  onHomepageSectionChange,
+  userRole
 }) => {
+  const isStaffOnly = userRole === 'staff';
   const { branding } = useSystemBranding();
   const { t, currentLang } = useClientTranslation();
   const [isHomepageExpanded, setIsHomepageExpanded] = useState<boolean>(currentTab === 'homepage_cms');
@@ -107,7 +110,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
               {currentLang === 'vi' ? (branding.shortName || branding.museumName) : t('nav.breadcrumbMuseum', 'History Museum')}
             </span>
             <span className="sidebar-sub" style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-              {currentLang === 'vi' ? 'TP. Hồ Chí Minh • Quản trị' : 'Ho Chi Minh City • Admin'}
+              {isStaffOnly
+                ? (currentLang === 'vi' ? 'TP. Hồ Chí Minh • Nhân viên' : 'Ho Chi Minh City • Staff')
+                : (currentLang === 'vi' ? 'TP. Hồ Chí Minh • Quản trị' : 'Ho Chi Minh City • Admin')}
             </span>
           </div>
         </div>
@@ -141,7 +146,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <span>QUẢN LÝ CÁC TRANG</span>
         </div>
 
-        {/* 1.1 Quản lý Trang chủ */}
+        {/* 1.1 Quản lý Trang chủ (Chỉ Admin) */}
+        {!isStaffOnly && (
         <div className="nav-collapsible-wrapper">
           <button
             type="button"
@@ -184,8 +190,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </div>
           )}
         </div>
+        )}
 
-        {/* 1.2 Cấu hình Trưng bày Trang chủ */}
+        {/* 1.2 Cấu hình Trưng bày Trang chủ (Chỉ Admin) */}
+        {!isStaffOnly && (
         <button
           className={`nav-item ${currentTab === 'showcase' ? 'active' : ''}`}
           onClick={() => handleItemClick('showcase')}
@@ -194,6 +202,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <SlidersHorizontal size={16} />
           <span className="nav-item-text">{t('nav.showcasePage', 'Trưng bày Trang chủ')}</span>
         </button>
+        )}
 
         {/* 1.3 Quản lý Gian phòng 360° */}
         <button
@@ -216,7 +225,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <span className="nav-item-text">{t('nav.artifactsPage', 'Cổ vật & Bảo vật 3D')}</span>
         </button>
 
-        {/* 1.4 Quản lý Cẩm nang & Sơ đồ */}
+        {/* 1.4 Quản lý Cẩm nang & Sơ đồ (Chỉ Admin) */}
+        {!isStaffOnly && (
         <button
           className={`nav-item ${currentTab === 'guide' ? 'active' : ''}`}
           onClick={() => handleItemClick('guide')}
@@ -225,6 +235,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <Layers size={16} />
           <span className="nav-item-text">{t('nav.guidePage', 'Cẩm nang & Sơ đồ')}</span>
         </button>
+        )}
 
         {/* NHÓM 2: CÔNG CỤ TOUR 360° & ĐỒNG BỘ */}
         <div className="sidebar-group-divider" />
@@ -255,6 +266,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <span className="nav-item-text">{t('nav.languages', 'Quản trị Ngôn ngữ & Voice AI')}</span>
         </button>
 
+        {!isStaffOnly && (
         <button
           className={`nav-item ${currentTab === 'users' ? 'active' : ''}`}
           onClick={() => handleItemClick('users')}
@@ -263,6 +275,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <Users size={16} />
           <span className="nav-item-text">{t('nav.users', 'Quản lý Người dùng & Khách')}</span>
         </button>
+        )}
 
         <button
           className={`nav-item ${currentTab === 'tickets' ? 'active' : ''}`}
@@ -273,6 +286,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <span className="nav-item-text">{t('nav.tickets', 'Quản lý Vé Tham Quan')}</span>
         </button>
 
+        {!isStaffOnly && (
+        <>
         <button
           className={`nav-item ${currentTab === 'support_chat' ? 'active' : ''}`}
           onClick={() => handleItemClick('support_chat')}
@@ -311,6 +326,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <ScrollText size={16} />
           <span className="nav-item-text">{t('nav.logs', 'Nhật ký & Giám sát')}</span>
         </button>
+        </>
+        )}
       </nav>
 
       <div className="sidebar-footer">

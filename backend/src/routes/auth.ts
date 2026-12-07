@@ -101,6 +101,16 @@ export const requireAdmin = (req: AuthRequest, res: Response, next: NextFunction
 };
 
 /**
+ * Middleware cho phép Quản trị viên (Admin) hoặc Nhân viên nghiệp vụ Bảo tàng (Staff)
+ */
+export const requireStaffOrAdmin = (req: AuthRequest, res: Response, next: NextFunction) => {
+  if (!req.user || (req.user.role !== 'admin' && req.user.role !== 'staff')) {
+    return res.status(403).json({ success: false, message: 'Từ chối truy cập: Bạn không có quyền Nhân viên hoặc Quản trị viên' });
+  }
+  next();
+};
+
+/**
  * Endpoint dành riêng cho Nginx auth_request để kiểm duyệt quyền Admin trước khi proxy vào Grafana
  */
 authRouter.get('/verify-admin', async (req: Request, res: Response) => {

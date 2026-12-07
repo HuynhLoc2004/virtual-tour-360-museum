@@ -1,6 +1,6 @@
 import { Router, Response } from 'express';
 import { Ticket } from '../models/Ticket.js';
-import { authenticate, requireAdmin, AuthRequest } from './auth.js';
+import { authenticate, requireStaffOrAdmin, AuthRequest } from './auth.js';
 import { pgPool, logAudit } from '../db/postgres.js';
 import { pgUpsertTicket, pgDeleteTicket } from '../db/syncEngine.js';
 import { esSearchTickets, esIndexTicket, esDeleteTicket } from '../services/elasticsearch.js';
@@ -10,8 +10,8 @@ import { broadcastRealtimeEvent } from '../services/realtimeSync.js';
 
 export const adminTicketsRouter = Router();
 
-// Tất cả các route bên dưới bắt buộc quyền Quản trị viên (Admin)
-adminTicketsRouter.use(authenticate, requireAdmin);
+// Cho phép Quản trị viên (Admin) và Nhân viên bảo tàng (Staff) kiểm tra / soát vé QR
+adminTicketsRouter.use(authenticate, requireStaffOrAdmin);
 
 function normalizeDateStr(input: string): { isoDate: string; dmyDate: string } | null {
   if (!input) return null;

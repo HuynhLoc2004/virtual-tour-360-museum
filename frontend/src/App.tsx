@@ -995,10 +995,14 @@ const AppContent: React.FC = () => {
     );
   }
 
-  // Chặn người dùng chưa đăng nhập hoặc không có quyền Admin
+  // Chặn người dùng chưa đăng nhập hoặc không có quyền Quản trị / Nhân viên bảo tàng
+  const isStaffOnly = user?.role === 'staff';
+  const STAFF_ALLOWED_TABS: AdminTab[] = ['rooms', 'studio', 'artifacts', 'poc_stitching', 'languages', 'tickets'];
+
   const isUserAdmin = Boolean(
     user && (
       user.role === 'admin' ||
+      user.role === 'staff' ||
       user.role === 'role-superadmin' ||
       (user as any).roleId === 'role-superadmin' ||
       user.permissions?.includes('*') ||
@@ -1031,14 +1035,19 @@ const AppContent: React.FC = () => {
       )}
 
       <Sidebar
-        currentTab={currentTab}
+        currentTab={isStaffOnly && !STAFF_ALLOWED_TABS.includes(currentTab) ? 'rooms' : currentTab}
         isOpen={isMobileSidebarOpen}
         onClose={() => setIsMobileSidebarOpen(false)}
         onToggle={handleToggleSidebar}
         supportUnreadCount={adminSupportUnread}
         homepageSection={homepageSection}
         onHomepageSectionChange={setHomepageSection}
+        userRole={user?.role}
         onTabChange={(tab, sectionId) => {
+          if (isStaffOnly && !STAFF_ALLOWED_TABS.includes(tab)) {
+            setCurrentTab('rooms');
+            return;
+          }
           setCurrentTab(tab);
           if (sectionId) {
             setHomepageSection(sectionId);

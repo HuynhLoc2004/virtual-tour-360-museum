@@ -37,6 +37,7 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({
   const isUserAdmin = Boolean(
     user && (
       user.role === 'admin' ||
+      user.role === 'staff' ||
       user.role === 'role-superadmin' ||
       (user as any).roleId === 'role-superadmin' ||
       user.role?.toLowerCase().includes('admin') ||
