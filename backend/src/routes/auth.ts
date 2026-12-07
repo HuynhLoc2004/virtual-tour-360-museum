@@ -656,7 +656,11 @@ authRouter.post('/refresh-token', async (req: Request, res: Response) => {
           username: u.username,
           email: u.email,
           fullName: u.full_name || u.username,
-          role: u.role_id === 'role-superadmin' || u.role_id === 'admin' || !u.role_id ? 'admin' : u.role_id,
+          role: u.role_id === 'role-superadmin' || u.role_id === 'admin' || !u.role_id
+            ? 'admin'
+            : (u.role_id === 'role-editor' || u.role_id === 'role-staff' || u.role_id === 'staff'
+                ? 'staff'
+                : (u.role_id === 'role-viewer' ? 'client' : u.role_id)),
           permissions: u.permissions || ['*']
         };
       }
@@ -801,7 +805,11 @@ authRouter.get('/me', authenticate, async (req: AuthRequest, res: Response) => {
           u.role_id === 'role-superadmin' || u.role_id === 'admin' ||
           (Array.isArray(u.permissions) && u.permissions.includes('*')) ||
           (typeof u.permissions === 'string' && u.permissions.includes('*'));
-        const standardRole = isSuperAdmin ? 'admin' : (u.role_id === 'role-viewer' ? 'client' : (u.role_id || 'client'));
+        const standardRole = isSuperAdmin
+          ? 'admin'
+          : (u.role_id === 'role-editor' || u.role_id === 'role-staff' || u.role_id === 'staff'
+              ? 'staff'
+              : (u.role_id === 'role-viewer' ? 'client' : (u.role_id || 'client')));
 
         return res.json({
           success: true,

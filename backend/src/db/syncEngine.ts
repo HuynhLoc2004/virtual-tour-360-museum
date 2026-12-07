@@ -736,7 +736,9 @@ export async function pgUpsertUser(user: any) {
     const mongoId = user._id ? user._id.toString() : (user.mongoId || user.mongo_id || null);
     if (!id || !user.username) return;
 
-    const roleId = user.role === 'admin' ? 'role-superadmin' : (user.role === 'editor' ? 'role-editor' : 'role-viewer');
+    const roleId = user.role === 'admin'
+      ? 'role-superadmin'
+      : (user.role === 'staff' || user.role === 'editor' ? 'role-editor' : 'role-viewer');
     const passwordHash = user.password || 'NO_PASSWORD_OTP_ONLY';
     const fullName = user.fullName || '';
     const isActive = user.isActive ?? true;
