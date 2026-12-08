@@ -473,12 +473,6 @@ export const AdminGuideCMSPage: React.FC = () => {
           const cleanName = rawName.length > 3 ? rawName : 'Sơ đồ tham quan Bảo tàng Lịch sử TP.HCM';
           setNewMapTitle(cleanName);
         }
-        if (uploadAsActive) {
-          handleChange('guideMapUrl', res.url);
-          try {
-            await updateBranding({ guideMapUrl: res.url });
-          } catch {}
-        }
         showToast('Đã tải ảnh lên xem trước. Quý khách vui lòng kiểm tra tiêu đề và nhấn "Xác nhận tải lên & Phân tích sơ đồ".', 'info');
       }
     } catch (err: any) {
@@ -491,11 +485,11 @@ export const AdminGuideCMSPage: React.FC = () => {
     }
   };
 
-  const handleAnalyzeFloorPlan = async (targetUrl?: string) => {
+  const handleAnalyzeFloorPlan = async (targetUrl?: string): Promise<boolean> => {
     const urlToAnalyze = targetUrl || uploadModalImageUrl || form.guideMapUrl;
     if (!urlToAnalyze) {
       showToast('Vui lòng tải ảnh sơ đồ lên trước khi phân tích', 'info');
-      return;
+      return false;
     }
 
     try {
@@ -530,8 +524,10 @@ export const AdminGuideCMSPage: React.FC = () => {
         'success'
       );
       loadFloorPlansRepo(1, repoLimit);
+      return true;
     } catch (err: any) {
       showToast(err?.message || 'Lỗi khi phân tích sơ đồ', 'error');
+      return false;
     } finally {
       setAnalyzingMap(false);
     }
@@ -912,6 +908,24 @@ export const AdminGuideCMSPage: React.FC = () => {
                   >
                     <MapPin size={13} />
                     <span>Gán Không Gian 360° & Voice</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    className="btn btn-outline btn-sm"
+                    onClick={async () => {
+                      try {
+                        await api.deactivateFloorPlan();
+                        setActiveFloorPlan(null);
+                        await loadFloorPlansRepo(repoPage, repoLimit);
+                        showToast('Đã tháo sơ đồ khỏi trang Client (dữ liệu vẫn giữ trong thư viện).', 'success');
+                      } catch (err: any) {
+                        showToast(err?.message || 'Không thể tháo sơ đồ', 'error');
+                      }
+                    }}
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: 5, color: '#EF4444' }}
+                  >
+                    <span>Tháo khỏi Client</span>
                   </button>
                 </div>
               </div>
@@ -2152,8 +2166,10 @@ export const AdminGuideCMSPage: React.FC = () => {
                   type="button"
                   className="btn btn-primary btn-sm"
                   onClick={async () => {
-                    await handleAnalyzeFloorPlan(uploadModalImageUrl);
-                    setIsUploadModalOpen(false);
+                    const ok = await handleAnalyzeFloorPlan(uploadModalImageUrl);
+                    if (ok) {
+                      setIsUploadModalOpen(false);
+                    }
                   }}
                   disabled={uploadingGuideMap || analyzingMap}
                   style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 600, padding: '7px 16px' }}

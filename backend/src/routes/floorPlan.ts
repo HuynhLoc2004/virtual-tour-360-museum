@@ -165,11 +165,8 @@ floorPlanRouter.get('/', async (req: Request, res: Response) => {
       });
     }
 
-    // 2. Tìm bản đồ đang active
-    let floorPlan = await FloorPlanMapModel.findOne({ active: true }).sort({ updatedAt: -1 }).lean();
-    if (!floorPlan) {
-      floorPlan = await FloorPlanMapModel.findOne().sort({ updatedAt: -1, createdAt: -1 }).lean();
-    }
+    // 2. Tìm bản đồ đang active (nếu người dùng đã tháo xuống thì trả null, không tự bật lại)
+    const floorPlan = await FloorPlanMapModel.findOne({ active: true }).sort({ updatedAt: -1 }).lean();
 
     if (floorPlan) {
       const origNodeCount = floorPlan.nodes?.length || 0;
@@ -354,6 +351,30 @@ floorPlanRouter.post('/activate/:id', async (req: Request, res: Response) => {
 });
 
 /**
+ * POST /api/floor-plan/deactivate
+ * Tháo bản đồ đang áp dụng khỏi giao diện Client (giữ nguyên bản đồ & các phòng đã ghim trong thư viện)
+ */
+floorPlanRouter.post('/deactivate', async (_req: Request, res: Response) => {
+  try {
+    await FloorPlanMapModel.updateMany({}, { active: false });
+    try {
+      await pgPool.query('UPDATE floor_plans SET active = false;');
+    } catch {}
+    await syncFloorPlanToBranding(null);
+    invalidateFloorPlanCache();
+    broadcastRealtimeEvent('floor_plan_updated', null);
+
+    res.json({
+      success: true,
+      message: 'Đã tháo sơ đồ khỏi giao diện Client (dữ liệu ghim phòng vẫn được lưu trong thư viện)'
+    });
+  } catch (err: any) {
+    console.error('[FloorPlanRoute DEACTIVATE Error]:', err);
+    res.status(500).json({ success: false, message: 'Lỗi khi tháo bản đồ: ' + (err.message || '') });
+  }
+});
+
+/**
  * DELETE /api/floor-plan/:id
  * Xóa bản đồ khỏi danh sách
  */
@@ -448,7 +469,7 @@ floorPlanRouter.post('/analyze', upload.single('file'), async (req: Request, res
     const title = req.body.title || 'Sơ Đồ Mặt Bằng & Cẩm Nang Tham Quan';
     const description = req.body.description || 'Mạng lưới liên kết không gian và cửa thông phòng được phân tích từ sơ đồ kiến trúc';
     const setActive = req.body.setActive !== 'false';
-    const mapId = req.body.mapId || (setActive ? 'floor_plan_main' : `floor_plan_${Date.now()}`);
+    const mapId = req.body.mapId || `floor_plan_${Date.now()}`;
 
     // Thực hiện phân tích hình học & topo qua Sharp & Pure CV
     const analyzedMap = await analyzeFloorPlanImage(localFilePath, finalImageUrl, {
@@ -491,9 +512,10 @@ floorPlanRouter.post('/analyze', upload.single('file'), async (req: Request, res
     });
   } catch (error: any) {
     console.error('[FloorPlanRoute Analyze Error]:', error);
-    res.status(500).json({
+    const status = error?.statusCode === 400 ? 400 : 500;
+    res.status(status).json({
       success: false,
-      message: 'Lỗi trong quá trình phân tích ảnh sơ đồ: ' + (error.message || '')
+      message: error.message || 'Lỗi trong quá trình phân tích ảnh sơ đồ'
     });
   }
 });
@@ -796,7 +818,13 @@ floorPlanRouter.post('/navigate', async (req: Request, res: Response) => {
     let summary: string = '';
     let navEngine = 'Python Topology Worker (Dijkstra)';
 
-    const pyNav = await runPythonFloorPlanNavigator(resolvedStartId, resolvedEndId, lang);
+    const isMuseumPresetMap =
+      map.analysisAlgorithm === 'OpenCV-Python-Topology-Spatial-Engine-v1' ||
+      map.nodes.some((n) => n.id === 'node_sanh');
+
+    const pyNav = isMuseumPresetMap
+      ? await runPythonFloorPlanNavigator(resolvedStartId, resolvedEndId, lang)
+      : null;
     if (pyNav && pyNav.steps && pyNav.steps.length > 0) {
       pathResult = {
         pathNodeIds: pyNav.pathNodeIds,

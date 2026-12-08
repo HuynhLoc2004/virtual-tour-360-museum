@@ -153,6 +153,14 @@ export function ensureCompleteMuseumTopology(map: IFloorPlanMap | any): {
   const nodes: IFloorPlanNode[] = Array.isArray(map.nodes) ? [...map.nodes] : [];
   let edges: IFloorPlanEdge[] = Array.isArray(map.edges) ? [...map.edges] : [];
 
+  // Chỉ bổ sung cấu trúc hub bảo tàng khi bản đồ đang dùng preset Bảo tàng Lịch sử TP.HCM
+  const isMuseumPresetMap =
+    map.analysisAlgorithm === 'OpenCV-Python-Topology-Spatial-Engine-v1' ||
+    nodes.some((n) => n.id === 'node_sanh');
+  if (!isMuseumPresetMap) {
+    return { nodes, edges };
+  }
+
   // Lọc bỏ các liên kết xuyên sảnh phi thực tế giữa Phòng 1, Phòng 17 và Phòng 18 (phải đi qua Sảnh Bát Giác)
   const isInvalidShortcut = (fromId: string, toId: string) => {
     const f = (fromId || '').toLowerCase();

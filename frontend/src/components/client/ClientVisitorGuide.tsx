@@ -29,11 +29,18 @@ export const ClientVisitorGuide: React.FC<ClientVisitorGuideProps> = ({ onViewAl
     const fetchActiveFloorPlan = async () => {
       try {
         const fp = await api.getFloorPlan();
-        if (isMounted && fp) {
-          setFloorPlan(fp);
-          try {
-            sessionStorage.setItem('museum_cached_floor_plan', JSON.stringify(fp));
-          } catch {}
+        if (isMounted) {
+          if (fp) {
+            setFloorPlan(fp);
+            try {
+              sessionStorage.setItem('museum_cached_floor_plan', JSON.stringify(fp));
+            } catch {}
+          } else {
+            setFloorPlan(null);
+            try {
+              sessionStorage.removeItem('museum_cached_floor_plan');
+            } catch {}
+          }
         }
       } catch {
         // Keep existing cached floorPlan if available

@@ -519,6 +519,19 @@ export const InteractiveFloorPlanMap: React.FC<InteractiveFloorPlanMapProps> = (
     }
   }, [externalSelectedNodeId]);
 
+  // Reset điểm đầu/cuối mặc định khi chuyển sang bản đồ khác trong Thư viện
+  useEffect(() => {
+    const nodes = floorPlan.nodes || [];
+    if (nodes.length === 0) return;
+    if (!nodes.some((n) => n.id === navStartNodeId)) {
+      setNavStartNodeId(nodes[0].id);
+    }
+    if (!nodes.some((n) => n.id === navEndNodeId)) {
+      setNavEndNodeId((nodes[nodes.length - 1] || nodes[0]).id);
+    }
+    setNavResult(null);
+  }, [floorPlan.id, floorPlan.nodes]);
+
   const activeNode = useMemo(() => {
     if (!selectedNodeId) return null;
     return floorPlan.nodes?.find((n) => n.id === selectedNodeId) || null;
@@ -564,8 +577,28 @@ export const InteractiveFloorPlanMap: React.FC<InteractiveFloorPlanMapProps> = (
     );
   }, [floorPlan.nodes]);
 
-  // Bộ 18 gian phòng chuẩn hóa theo kiến trúc bản gốc poster hình 2
+  const isMuseumPreset = useMemo(() => {
+    return (
+      floorPlan.analysisAlgorithm === 'OpenCV-Python-Topology-Spatial-Engine-v1' ||
+      (floorPlan.nodes || []).some((n) => n.id === 'node_sanh')
+    );
+  }, [floorPlan.analysisAlgorithm, floorPlan.nodes]);
+
+  // Bộ 18 gian phòng chuẩn hóa theo kiến trúc bản gốc poster hình 2 (chỉ dùng khi nạp preset Bảo tàng)
   const displayRooms = useMemo(() => {
+    if (!isMuseumPreset) {
+      return (floorPlan.nodes || []).map((n, idx) => {
+        const codeMatch = n.code?.match(/\d+/);
+        const parsedNum = codeMatch ? parseInt(codeMatch[0], 10) : idx + 1;
+        return {
+          ...n,
+          heritageNum: parsedNum,
+          heritageNameVi: n.name,
+          heritageNameEn: n.name,
+          heritagePeriod: n.period || ''
+        };
+      });
+    }
     return AUTHENTIC_HERITAGE_ROOMS_LIST.map((hr) => {
       const matched = floorPlan.nodes?.find(
         (n) =>
@@ -594,7 +627,7 @@ export const InteractiveFloorPlanMap: React.FC<InteractiveFloorPlanMapProps> = (
         heritagePeriod: hr.period
       } as any;
     });
-  }, [floorPlan.nodes]);
+  }, [floorPlan.nodes, isMuseumPreset]);
 
   // Tab: 'details' or 'navigator'
   const [sideTab, setSideTab] = useState<'details' | 'navigator'>('details');
@@ -631,9 +664,9 @@ export const InteractiveFloorPlanMap: React.FC<InteractiveFloorPlanMapProps> = (
     window.speechSynthesis.cancel();
     const langTag =
       langKey === 'en' ? 'en-US' :
-      langKey === 'fr' ? 'fr-FR' :
-      langKey === 'zh' ? 'zh-CN' :
-      langKey === 'ja' ? 'ja-JP' : 'vi-VN';
+        langKey === 'fr' ? 'fr-FR' :
+          langKey === 'zh' ? 'zh-CN' :
+            langKey === 'ja' ? 'ja-JP' : 'vi-VN';
 
     const utter = new SpeechSynthesisUtterance(text);
     utter.lang = langTag;
@@ -812,30 +845,47 @@ export const InteractiveFloorPlanMap: React.FC<InteractiveFloorPlanMapProps> = (
   };
 
   const getNodeLabelLines = (node: FloorPlanNode) => {
-    const normId = (node.id || '').toLowerCase().replace(/-/g, '_');
-    const codeMatch = node.code?.match(/\d+/);
-    const num = codeMatch ? parseInt(codeMatch[0], 10) : 0;
-    const numKey = num >= 1 && num <= 18 ? `node_p_${num < 10 ? '0' + num : num}` : '';
+    if (isMuseumPreset) {
+      const normId = (node.id || '').toLowerCase().replace(/-/g, '_');
+      const codeMatch = node.code?.match(/\d+/);
+      const num = codeMatch ? parseInt(codeMatch[0], 10) : 0;
+      const numKey = num >= 1 && num <= 18 ? `node_p_${num < 10 ? '0' + num : num}` : '';
 
-    const cfg = AUTHENTIC_ROOM_DISPLAY_LABELS[normId] || (numKey ? AUTHENTIC_ROOM_DISPLAY_LABELS[numKey] : null);
-    if (cfg) return cfg;
+      const cfg = AUTHENTIC_ROOM_DISPLAY_LABELS[normId] || (numKey ? AUTHENTIC_ROOM_DISPLAY_LABELS[numKey] : null);
+      if (cfg) return cfg;
+    }
 
-    const rawName = (node.name || '').trim();
-    if (!rawName) return { lines: ['Gian phòng'], fontSize: 1.05, yOffset: 0.5 };
-    if (rawName.length > 14) {
-      const words = rawName.split(' ');
-      const mid = Math.ceil(words.length / 2);
+    // Với bản đồ tùy chỉnh: rút gọn tên dài (> 4 từ) để hiển thị gọn trong ô (Voice AI & bảng chi tiết vẫn đọc đầy đủ tên gốc)
+    const rawName = (node.name || '').replace(/\s*\((?:Cánh\s+\S+|Trung tâm)\)\s*$/i, '').trim();
+    if (!rawName) return { lines: ['Gian phòng'], fontSize: 0.85, yOffset: 0.35 };
+    const words = rawName.split(/\s+/);
+    const displayWords = words.length > 4 ? [...words.slice(0, 4)] : words;
+    const suffix = words.length > 4 ? '…' : '';
+    const compactText = displayWords.join(' ') + suffix;
+
+    if (compactText.length > 11 && displayWords.length >= 2) {
+      const mid = Math.ceil(displayWords.length / 2);
+      const l1 = displayWords.slice(0, mid).join(' ').slice(0, 14);
+      const l2 = (displayWords.slice(mid).join(' ') + suffix).slice(0, 14);
       return {
-        lines: [words.slice(0, mid).join(' '), words.slice(mid).join(' ')],
-        fontSize: 1.05,
-        yOffset: 0.5
+        lines: [l1, l2],
+        fontSize: 0.78,
+        yOffset: 0.35
       };
     }
-    return { lines: [rawName], fontSize: 1.15, yOffset: 0.5 };
+    return { lines: [compactText.slice(0, 14)], fontSize: 0.88, yOffset: 0.35 };
   };
 
 
   const getNodeBox = (node: FloorPlanNode) => {
+    if (!isMuseumPreset) {
+      const width = node.width && node.width > 0 ? node.width : 14;
+      const height = node.height && node.height > 0 ? node.height : 7.5;
+      const x = typeof node.x === 'number' ? node.x : 0;
+      const y = typeof node.y === 'number' ? node.y : 0;
+      return { x, y, width, height };
+    }
+
     const normId = (node.id || '').toLowerCase().replace(/-/g, '_');
     const codeMatch = node.code?.match(/\d+/);
     const num = codeMatch ? parseInt(codeMatch[0], 10) : 0;
@@ -1044,71 +1094,90 @@ export const InteractiveFloorPlanMap: React.FC<InteractiveFloorPlanMapProps> = (
           <rect width="100" height="100" fill="url(#arch-grid-prev)" />
 
           <g>
-            {/* === LỚP 0: NỀN TẢNG KIẾN TRÚC MẶT BẰNG === */}
-            <rect x="23.5" y="64.5" width="67.0" height="11.5" rx="0.5" fill="#DDD7CB" stroke="#2B241E" strokeWidth="0.5" />
-            <rect x="23.5" y="54.5" width="11.5" height="12.5" rx="0.5" fill="#DDD7CB" stroke="#2B241E" strokeWidth="0.5" />
-            <rect x="78.5" y="54.5" width="19.0" height="12.5" rx="0.5" fill="#DDD7CB" stroke="#2B241E" strokeWidth="0.5" />
-            <rect x="32.5" y="4.5" width="55.8" height="44.0" rx="0.5" fill="#DDD7CB" stroke="#2B241E" strokeWidth="0.5" />
+            {isMuseumPreset ? (
+              <>
+                {/* === LỚP 0: NỀN TẢNG KIẾN TRÚC MẶT BẰNG === */}
+                <rect x="23.5" y="64.5" width="67.0" height="11.5" rx="0.5" fill="#DDD7CB" stroke="#2B241E" strokeWidth="0.5" />
+                <rect x="23.5" y="54.5" width="11.5" height="12.5" rx="0.5" fill="#DDD7CB" stroke="#2B241E" strokeWidth="0.5" />
+                <rect x="78.5" y="54.5" width="19.0" height="12.5" rx="0.5" fill="#DDD7CB" stroke="#2B241E" strokeWidth="0.5" />
+                <rect x="32.5" y="4.5" width="55.8" height="44.0" rx="0.5" fill="#DDD7CB" stroke="#2B241E" strokeWidth="0.5" />
 
-            {/* === LỚP 1: SÂN VƯỜN NỘI VIỆN === */}
-            <rect x="41.0" y="19.0" width="32.6" height="22.9" rx="0.5" fill="#F1ECE2" stroke="#2B241E" strokeWidth="0.45" />
-            <rect x="47.2" y="23.2" width="20.2" height="11.8" rx="0.5" fill="#74B232" stroke="#4F851A" strokeWidth="0.35" />
-            <rect x="52.2" y="26.0" width="10.2" height="6.2" rx="0.4" fill="#4A98D9" stroke="#1E659E" strokeWidth="0.3" />
-            <text x="57.3" y="21.5" textAnchor="middle" fill="#255812" fontSize="0.95" fontWeight="700">
-              SÂN VƯỜN NỘI VIỆN
-            </text>
-            <text x="57.3" y="29.9" textAnchor="middle" fill="#FFFFFF" fontSize="0.75" fontWeight="700">
-              Hồ múa rối nước
-            </text>
+                {/* === LỚP 1: SÂN VƯỜN NỘI VIỆN === */}
+                <rect x="41.0" y="19.0" width="32.6" height="22.9" rx="0.5" fill="#F1ECE2" stroke="#2B241E" strokeWidth="0.45" />
+                <rect x="47.2" y="23.2" width="20.2" height="11.8" rx="0.5" fill="#74B232" stroke="#4F851A" strokeWidth="0.35" />
+                <rect x="52.2" y="26.0" width="10.2" height="6.2" rx="0.4" fill="#4A98D9" stroke="#1E659E" strokeWidth="0.3" />
+                <text x="57.3" y="21.5" textAnchor="middle" fill="#255812" fontSize="0.95" fontWeight="700">
+                  SÂN VƯỜN NỘI VIỆN
+                </text>
+                <text x="57.3" y="29.9" textAnchor="middle" fill="#FFFFFF" fontSize="0.75" fontWeight="700">
+                  Hồ múa rối nước
+                </text>
 
-            {/* === LỚP 2: SẢNH BÁT GIÁC TRUNG TÂM === */}
-            <polygon
-              points="54.1,51.8 59.7,51.8 64.0,56.1 64.0,61.9 59.7,66.2 54.1,66.2 49.8,61.9 49.8,56.1"
-              fill="#EFC75E"
-              stroke="#821519"
-              strokeWidth="0.75"
-            />
-            <polygon
-              points="54.1,51.8 59.7,51.8 64.0,56.1 64.0,61.9 59.7,66.2 54.1,66.2 49.8,61.9 49.8,56.1"
-              fill="url(#octagon-hatch-prev)"
-              opacity="0.8"
-            />
-            <text x="56.9" y="58.5" textAnchor="middle" fill="#7D1C22" fontSize="0.95" fontWeight="800">
-              SẢNH BÁT GIÁC
-            </text>
+                {/* === LỚP 2: SẢNH BÁT GIÁC TRUNG TÂM === */}
+                <polygon
+                  points="54.1,51.8 59.7,51.8 64.0,56.1 64.0,61.9 59.7,66.2 54.1,66.2 49.8,61.9 49.8,56.1"
+                  fill="#EFC75E"
+                  stroke="#821519"
+                  strokeWidth="0.75"
+                />
+                <polygon
+                  points="54.1,51.8 59.7,51.8 64.0,56.1 64.0,61.9 59.7,66.2 54.1,66.2 49.8,61.9 49.8,56.1"
+                  fill="url(#octagon-hatch-prev)"
+                  opacity="0.8"
+                />
+                <text x="56.9" y="58.5" textAnchor="middle" fill="#7D1C22" fontSize="0.95" fontWeight="800">
+                  SẢNH BÁT GIÁC
+                </text>
 
-            {/* === LỚP 3: CỔNG 1 === */}
-            <rect x="51.0" y="74.8" width="11.6" height="13.5" rx="0.4" fill="#DDD7CB" stroke="#2B241E" strokeWidth="0.45" />
-            <rect x="53.4" y="80.6" width="1.6" height="3.0" rx="0.3" fill="#821519" />
-            <rect x="58.6" y="80.6" width="1.6" height="3.0" rx="0.3" fill="#821519" />
-            <rect x="63.8" y="78.8" width="4.0" height="4.0" rx="0.4" fill="#E8671B" stroke="#B84A09" strokeWidth="0.3" />
-            <circle cx="56.8" cy="74.5" r="1.6" fill="none" stroke="#C5221F" strokeWidth="0.4" />
-            <circle cx="56.8" cy="74.5" r="0.75" fill="#C5221F" />
-            <text x="56.8" y="89.5" textAnchor="middle" fill="#2B241E" fontSize="0.95" fontWeight="700">
-              CỔNG 1 (Gate 1)
-            </text>
+                {/* === LỚP 3: CỔNG 1 === */}
+                <rect x="51.0" y="74.8" width="11.6" height="13.5" rx="0.4" fill="#DDD7CB" stroke="#2B241E" strokeWidth="0.45" />
+                <rect x="53.4" y="80.6" width="1.6" height="3.0" rx="0.3" fill="#821519" />
+                <rect x="58.6" y="80.6" width="1.6" height="3.0" rx="0.3" fill="#821519" />
+                <rect x="63.8" y="78.8" width="4.0" height="4.0" rx="0.4" fill="#E8671B" stroke="#B84A09" strokeWidth="0.3" />
+                <circle cx="56.8" cy="74.5" r="1.6" fill="none" stroke="#C5221F" strokeWidth="0.4" />
+                <circle cx="56.8" cy="74.5" r="0.75" fill="#C5221F" />
+                <text x="56.8" y="89.5" textAnchor="middle" fill="#2B241E" fontSize="0.95" fontWeight="700">
+                  CỔNG 1 (Gate 1)
+                </text>
 
-            {/* === LỚP 4: CỔNG 2 === */}
-            <rect x="9.4" y="22.6" width="8.1" height="11.6" rx="0.5" fill="#9C1C24" stroke="#6B1015" strokeWidth="0.45" />
-            <text x="13.4" y="27.0" textAnchor="middle" fill="#FFFFFF" fontSize="0.8" fontWeight="700">
-              CỔNG 2
-            </text>
-            <rect x="11.4" y="35.5" width="4.0" height="4.0" rx="0.4" fill="#E8671B" stroke="#B84A09" strokeWidth="0.3" />
+                {/* === LỚP 4: CỔNG 2 === */}
+                <rect x="9.4" y="22.6" width="8.1" height="11.6" rx="0.5" fill="#9C1C24" stroke="#6B1015" strokeWidth="0.45" />
+                <text x="13.4" y="27.0" textAnchor="middle" fill="#FFFFFF" fontSize="0.8" fontWeight="700">
+                  CỔNG 2
+                </text>
+                <rect x="11.4" y="35.5" width="4.0" height="4.0" rx="0.4" fill="#E8671B" stroke="#B84A09" strokeWidth="0.3" />
 
-            {/* === LỚP 5: MŨI TÊN HƯỚNG THAM QUAN === */}
-            {AUTHENTIC_TOUR_FLOW_ARROWS.map((arrow, aIdx) => (
-              <line
-                key={`tour_prev_${aIdx}`}
-                x1={arrow.x1}
-                y1={arrow.y1}
-                x2={arrow.x2}
-                y2={arrow.y2}
-                stroke="#821519"
-                strokeWidth="0.35"
-                markerEnd="url(#edge-arrow-prev)"
-                opacity="0.85"
-              />
-            ))}
+                {/* === LỚP 5: MŨI TÊN HƯỚNG THAM QUAN === */}
+                {AUTHENTIC_TOUR_FLOW_ARROWS.map((arrow, aIdx) => (
+                  <line
+                    key={`tour_prev_${aIdx}`}
+                    x1={arrow.x1}
+                    y1={arrow.y1}
+                    x2={arrow.x2}
+                    y2={arrow.y2}
+                    stroke="#821519"
+                    strokeWidth="0.35"
+                    markerEnd="url(#edge-arrow-prev)"
+                    opacity="0.85"
+                  />
+                ))}
+              </>
+            ) : (
+              <>
+                {resolvedFloorPlanImageUrl && (
+                  <image
+                    href={resolvedFloorPlanImageUrl}
+                    x="0"
+                    y="0"
+                    width="100"
+                    height="100"
+                    opacity="0.48"
+                    preserveAspectRatio="none"
+                    style={{ mixBlendMode: 'multiply' }}
+                  />
+                )}
+              </>
+            )}
 
             {/* === LỚP 7: CÁC GIAN PHÒNG TRƯNG BÀY (18 GIAN THEO SƠ ĐỒ GỐC) === */}
             {displayRooms.map((node, nodeIdx) => {
@@ -1137,7 +1206,15 @@ export const InteractiveFloorPlanMap: React.FC<InteractiveFloorPlanMapProps> = (
                     width={box.width}
                     height={box.height}
                     rx="0.5"
-                    fill={isHovered ? '#F9F1D0' : '#FFFEE8'}
+                    fill={
+                      !isMuseumPreset
+                        ? isHovered
+                          ? 'rgba(249, 241, 208, 0.88)'
+                          : 'rgba(255, 254, 232, 0.82)'
+                        : isHovered
+                          ? '#F9F1D0'
+                          : '#FFFEE8'
+                    }
                     stroke={isHovered ? '#821519' : '#2B241E'}
                     strokeWidth={isHovered ? 0.75 : 0.55}
                   />
@@ -1410,285 +1487,304 @@ export const InteractiveFloorPlanMap: React.FC<InteractiveFloorPlanMapProps> = (
                 willChange: isPanning ? 'transform' : 'auto'
               }}
             >
-              {/* === LỚP 0: NỀN TẢNG KIẾN TRÚC MẶT BẰNG BẢO TÀNG === */}
-              <rect
-                x="23.5"
-                y="64.5"
-                width="67.0"
-                height="11.5"
-                rx="0.5"
-                fill="#DDD7CB"
-                stroke="#2B241E"
-                strokeWidth="0.5"
-              />
-              <rect
-                x="23.5"
-                y="54.5"
-                width="11.5"
-                height="12.5"
-                rx="0.5"
-                fill="#DDD7CB"
-                stroke="#2B241E"
-                strokeWidth="0.5"
-              />
-              <rect
-                x="78.5"
-                y="54.5"
-                width="19.0"
-                height="12.5"
-                rx="0.5"
-                fill="#DDD7CB"
-                stroke="#2B241E"
-                strokeWidth="0.5"
-              />
-              <rect
-                x="32.5"
-                y="4.5"
-                width="55.8"
-                height="44.0"
-                rx="0.5"
-                fill="#DDD7CB"
-                stroke="#2B241E"
-                strokeWidth="0.5"
-              />
+              {isMuseumPreset ? (
+                <>
+                  {/* === LỚP 0: NỀN TẢNG KIẾN TRÚC MẶT BẰNG BẢO TÀNG === */}
+                  <rect
+                    x="23.5"
+                    y="64.5"
+                    width="67.0"
+                    height="11.5"
+                    rx="0.5"
+                    fill="#DDD7CB"
+                    stroke="#2B241E"
+                    strokeWidth="0.5"
+                  />
+                  <rect
+                    x="23.5"
+                    y="54.5"
+                    width="11.5"
+                    height="12.5"
+                    rx="0.5"
+                    fill="#DDD7CB"
+                    stroke="#2B241E"
+                    strokeWidth="0.5"
+                  />
+                  <rect
+                    x="78.5"
+                    y="54.5"
+                    width="19.0"
+                    height="12.5"
+                    rx="0.5"
+                    fill="#DDD7CB"
+                    stroke="#2B241E"
+                    strokeWidth="0.5"
+                  />
+                  <rect
+                    x="32.5"
+                    y="4.5"
+                    width="55.8"
+                    height="44.0"
+                    rx="0.5"
+                    fill="#DDD7CB"
+                    stroke="#2B241E"
+                    strokeWidth="0.5"
+                  />
 
-              {/* === LỚP 1: SÂN VƯỜN NỘI VIỆN (COURTYARD & MẶT NƯỚC RỐI NƯỚC) === */}
-              {(() => {
-                const isSanVuonInNav = isNodeInRoute('node_san_vuon');
-                const isSelected = selectedNodeId === 'node_san_vuon';
-                return (
-                  <g
-                    style={{ cursor: 'pointer' }}
-                    onClick={() => {
-                      setInternalSelectedNodeId('node_san_vuon');
-                      onNodeSelect?.('node_san_vuon');
-                    }}
-                  >
-                    <rect
-                      x="41.0"
-                      y="19.0"
-                      width="32.6"
-                      height="22.9"
-                      rx="0.5"
-                      fill={isSanVuonInNav || isSelected ? '#E8DFCD' : '#F1ECE2'}
-                      stroke="#2B241E"
-                      strokeWidth={isSanVuonInNav || isSelected ? 0.7 : 0.45}
-                    />
-                    <rect
-                      x="47.2"
-                      y="23.2"
-                      width="20.2"
-                      height="11.8"
-                      rx="0.5"
-                      fill="#74B232"
-                      stroke="#4F851A"
-                      strokeWidth="0.35"
-                    />
-                    <rect
-                      x="52.2"
-                      y="26.0"
-                      width="10.2"
-                      height="6.2"
-                      rx="0.4"
-                      fill="#4A98D9"
-                      stroke="#1E659E"
-                      strokeWidth="0.3"
-                    />
-                    <text
-                      x="57.3"
-                      y="21.5"
-                      textAnchor="middle"
-                      fill="#255812"
-                      fontSize="0.95"
-                      fontWeight="700"
-                    >
-                      SÂN VƯỜN NỘI VIỆN
-                    </text>
-                    <text
-                      x="57.3"
-                      y="29.9"
-                      textAnchor="middle"
-                      fill="#FFFFFF"
-                      fontSize="0.75"
-                      fontWeight="700"
-                    >
-                      Hồ múa rối nước
-                    </text>
-                  </g>
-                );
-              })()}
+                  {/* === LỚP 1: SÂN VƯỜN NỘI VIỆN (COURTYARD & MẶT NƯỚC RỐI NƯỚC) === */}
+                  {(() => {
+                    const isSanVuonInNav = isNodeInRoute('node_san_vuon');
+                    const isSelected = selectedNodeId === 'node_san_vuon';
+                    return (
+                      <g
+                        style={{ cursor: 'pointer' }}
+                        onClick={() => {
+                          setInternalSelectedNodeId('node_san_vuon');
+                          onNodeSelect?.('node_san_vuon');
+                        }}
+                      >
+                        <rect
+                          x="41.0"
+                          y="19.0"
+                          width="32.6"
+                          height="22.9"
+                          rx="0.5"
+                          fill={isSanVuonInNav || isSelected ? '#E8DFCD' : '#F1ECE2'}
+                          stroke="#2B241E"
+                          strokeWidth={isSanVuonInNav || isSelected ? 0.7 : 0.45}
+                        />
+                        <rect
+                          x="47.2"
+                          y="23.2"
+                          width="20.2"
+                          height="11.8"
+                          rx="0.5"
+                          fill="#74B232"
+                          stroke="#4F851A"
+                          strokeWidth="0.35"
+                        />
+                        <rect
+                          x="52.2"
+                          y="26.0"
+                          width="10.2"
+                          height="6.2"
+                          rx="0.4"
+                          fill="#4A98D9"
+                          stroke="#1E659E"
+                          strokeWidth="0.3"
+                        />
+                        <text
+                          x="57.3"
+                          y="21.5"
+                          textAnchor="middle"
+                          fill="#255812"
+                          fontSize="0.95"
+                          fontWeight="700"
+                        >
+                          SÂN VƯỜN NỘI VIỆN
+                        </text>
+                        <text
+                          x="57.3"
+                          y="29.9"
+                          textAnchor="middle"
+                          fill="#FFFFFF"
+                          fontSize="0.75"
+                          fontWeight="700"
+                        >
+                          Hồ múa rối nước
+                        </text>
+                      </g>
+                    );
+                  })()}
 
-              {/* === LỚP 2: SẢNH BÁT GIÁC TRUNG TÂM (ROTUNDA) === */}
-              {(() => {
-                const isSanhInNav = isNodeInRoute('node_sanh');
-                const isSelected = selectedNodeId === 'node_sanh';
-                return (
-                  <g
-                    style={{ cursor: 'pointer' }}
-                    onClick={() => {
-                      setInternalSelectedNodeId('node_sanh');
-                      onNodeSelect?.('node_sanh');
-                    }}
-                  >
-                    <polygon
-                      points="54.1,51.8 59.7,51.8 64.0,56.1 64.0,61.9 59.7,66.2 54.1,66.2 49.8,61.9 49.8,56.1"
-                      fill={isSelected ? '#FAD56C' : '#EFC75E'}
+                  {/* === LỚP 2: SẢNH BÁT GIÁC TRUNG TÂM (ROTUNDA) === */}
+                  {(() => {
+                    const isSanhInNav = isNodeInRoute('node_sanh');
+                    const isSelected = selectedNodeId === 'node_sanh';
+                    return (
+                      <g
+                        style={{ cursor: 'pointer' }}
+                        onClick={() => {
+                          setInternalSelectedNodeId('node_sanh');
+                          onNodeSelect?.('node_sanh');
+                        }}
+                      >
+                        <polygon
+                          points="54.1,51.8 59.7,51.8 64.0,56.1 64.0,61.9 59.7,66.2 54.1,66.2 49.8,61.9 49.8,56.1"
+                          fill={isSelected ? '#FAD56C' : '#EFC75E'}
+                          stroke="#821519"
+                          strokeWidth={isSelected ? 0.95 : 0.75}
+                        />
+                        <polygon
+                          points="54.1,51.8 59.7,51.8 64.0,56.1 64.0,61.9 59.7,66.2 54.1,66.2 49.8,61.9 49.8,56.1"
+                          fill="url(#octagon-hatch)"
+                          opacity="0.8"
+                        />
+                        <text
+                          x="56.9"
+                          y="58.3"
+                          textAnchor="middle"
+                          fill="#7D1C22"
+                          fontSize="0.95"
+                          fontWeight="800"
+                        >
+                          SẢNH BÁT GIÁC
+                        </text>
+                        <text
+                          x="56.9"
+                          y="60.3"
+                          textAnchor="middle"
+                          fill="#8B4E12"
+                          fontSize="0.7"
+                          fontWeight="600"
+                        >
+                          Khu vực đón tiếp
+                        </text>
+                      </g>
+                    );
+                  })()}
+
+                  {/* === LỚP 3: CỔNG 1 (NGUYỄN BỈNH KHIÊM) & BẬC THANG ĐÓN TIẾP === */}
+                  {(() => {
+                    const isCong1InNav = isNodeInRoute('node_cong_1');
+                    const isSelected = selectedNodeId === 'node_cong_1';
+                    return (
+                      <g
+                        style={{ cursor: 'pointer' }}
+                        onClick={() => {
+                          setInternalSelectedNodeId('node_cong_1');
+                          onNodeSelect?.('node_cong_1');
+                        }}
+                      >
+                        {/* Bậc thang đá xám đón tiếp */}
+                        <rect x="51.0" y="74.8" width="11.6" height="13.5" rx="0.4" fill="#DDD7CB" stroke="#2B241E" strokeWidth="0.45" />
+                        <line x1="52.0" y1="83.8" x2="61.6" y2="83.8" stroke="#7A7369" strokeWidth="0.35" />
+                        <line x1="52.5" y1="85.2" x2="61.1" y2="85.2" stroke="#7A7369" strokeWidth="0.35" />
+                        <line x1="53.0" y1="86.6" x2="60.6" y2="86.6" stroke="#7A7369" strokeWidth="0.35" />
+
+                        {/* Cửa xoay / Lối vào */}
+                        <rect x="53.4" y="80.6" width="1.6" height="3.0" rx="0.3" fill="#821519" />
+                        <rect x="58.6" y="80.6" width="1.6" height="3.0" rx="0.3" fill="#821519" />
+
+                        {/* Quầy vé màu cam đất chuẩn theo Poster gốc */}
+                        <rect x="63.8" y="78.8" width="4.0" height="4.0" rx="0.4" fill="#E8671B" stroke="#B84A09" strokeWidth="0.3" />
+                        <text x="65.8" y="81.4" textAnchor="middle" fill="#FFFFFF" fontSize="0.65" fontWeight="700">
+                          Vé
+                        </text>
+
+                        {/* Mũi tên dẫn vào cổng chính */}
+                        <line x1="56.8" y1="87.0" x2="56.8" y2="78.5" stroke="#821519" strokeWidth="0.45" markerEnd="url(#edge-arrow-active)" />
+
+                        {/* Vòng tròn đỏ "Bạn đang ở đây / You are here" chuẩn theo Poster gốc */}
+                        <circle cx="56.8" cy="74.5" r="1.6" fill="none" stroke="#C5221F" strokeWidth="0.4" />
+                        <circle cx="56.8" cy="74.5" r="0.75" fill="#C5221F" />
+
+                        <text
+                          x="56.8"
+                          y="89.5"
+                          textAnchor="middle"
+                          fill={isSelected || isCong1InNav ? '#821519' : '#2B241E'}
+                          fontSize="1.0"
+                          fontWeight="700"
+                        >
+                          CỔNG 1 (Gate 1)
+                        </text>
+                        <text
+                          x="56.8"
+                          y="91.2"
+                          textAnchor="middle"
+                          fill="#5C5144"
+                          fontSize="0.7"
+                          fontWeight="500"
+                        >
+                          Nguyễn Bỉnh Khiêm
+                        </text>
+                      </g>
+                    );
+                  })()}
+
+                  {/* === LỚP 4: CỔNG 2 (THẢO CẦM VIÊN) & NHÀ MÁI ĐỎ === */}
+                  {(() => {
+                    const isCong2InNav = isNodeInRoute('node_cong_2');
+                    const isSelected = selectedNodeId === 'node_cong_2';
+                    return (
+                      <g
+                        style={{ cursor: 'pointer' }}
+                        onClick={() => {
+                          setInternalSelectedNodeId('node_cong_2');
+                          onNodeSelect?.('node_cong_2');
+                        }}
+                      >
+                        <rect
+                          x="9.4"
+                          y="22.6"
+                          width="8.1"
+                          height="11.6"
+                          rx="0.5"
+                          fill="#9C1C24"
+                          stroke="#6B1015"
+                          strokeWidth="0.45"
+                        />
+                        <text x="13.4" y="27.0" textAnchor="middle" fill="#FFFFFF" fontSize="0.85" fontWeight="700">
+                          CỔNG 2
+                        </text>
+                        <text x="13.4" y="29.0" textAnchor="middle" fill="#FFD2D5" fontSize="0.65" fontWeight="600">
+                          Gate 2
+                        </text>
+
+                        {/* Quầy vé Cổng 2 */}
+                        <rect x="11.4" y="35.5" width="4.0" height="4.0" rx="0.4" fill="#E8671B" stroke="#B84A09" strokeWidth="0.3" />
+                        <text x="13.4" y="38.0" textAnchor="middle" fill="#FFFFFF" fontSize="0.65" fontWeight="700">
+                          Vé
+                        </text>
+
+                        <line x1="18.0" y1="28.4" x2="32.5" y2="28.4" stroke="#821519" strokeWidth="0.45" markerEnd="url(#edge-arrow-active)" />
+
+                        <text
+                          x="13.4"
+                          y="42.0"
+                          textAnchor="middle"
+                          fill={isSelected || isCong2InNav ? '#821519' : '#2B241E'}
+                          fontSize="0.75"
+                          fontWeight="600"
+                        >
+                          Thảo Cầm Viên
+                        </text>
+                      </g>
+                    );
+                  })()}
+
+                  {/* === LỚP 5: CÁC MŨI TÊN HƯỚNG THAM QUAN (CHẾ TÁC THEO POSTER GỐC) === */}
+                  {AUTHENTIC_TOUR_FLOW_ARROWS.map((arrow, aIdx) => (
+                    <line
+                      key={`tour_arrow_${aIdx}`}
+                      x1={arrow.x1}
+                      y1={arrow.y1}
+                      x2={arrow.x2}
+                      y2={arrow.y2}
                       stroke="#821519"
-                      strokeWidth={isSelected ? 0.95 : 0.75}
+                      strokeWidth="0.35"
+                      markerEnd="url(#tour-arrow)"
+                      opacity="0.85"
                     />
-                    <polygon
-                      points="54.1,51.8 59.7,51.8 64.0,56.1 64.0,61.9 59.7,66.2 54.1,66.2 49.8,61.9 49.8,56.1"
-                      fill="url(#octagon-hatch)"
-                      opacity="0.8"
+                  ))}
+                </>
+              ) : (
+                <>
+                  {resolvedFloorPlanImageUrl && (
+                    <image
+                      href={resolvedFloorPlanImageUrl}
+                      x="0"
+                      y="0"
+                      width="100"
+                      height="100"
+                      opacity="0.48"
+                      preserveAspectRatio="none"
+                      style={{ mixBlendMode: 'multiply' }}
                     />
-                    <text
-                      x="56.9"
-                      y="58.3"
-                      textAnchor="middle"
-                      fill="#7D1C22"
-                      fontSize="0.95"
-                      fontWeight="800"
-                    >
-                      SẢNH BÁT GIÁC
-                    </text>
-                    <text
-                      x="56.9"
-                      y="60.3"
-                      textAnchor="middle"
-                      fill="#8B4E12"
-                      fontSize="0.7"
-                      fontWeight="600"
-                    >
-                      Khu vực đón tiếp
-                    </text>
-                  </g>
-                );
-              })()}
-
-              {/* === LỚP 3: CỔNG 1 (NGUYỄN BỈNH KHIÊM) & BẬC THANG ĐÓN TIẾP === */}
-              {(() => {
-                const isCong1InNav = isNodeInRoute('node_cong_1');
-                const isSelected = selectedNodeId === 'node_cong_1';
-                return (
-                  <g
-                    style={{ cursor: 'pointer' }}
-                    onClick={() => {
-                      setInternalSelectedNodeId('node_cong_1');
-                      onNodeSelect?.('node_cong_1');
-                    }}
-                  >
-                    {/* Bậc thang đá xám đón tiếp */}
-                    <rect x="51.0" y="74.8" width="11.6" height="13.5" rx="0.4" fill="#DDD7CB" stroke="#2B241E" strokeWidth="0.45" />
-                    <line x1="52.0" y1="83.8" x2="61.6" y2="83.8" stroke="#7A7369" strokeWidth="0.35" />
-                    <line x1="52.5" y1="85.2" x2="61.1" y2="85.2" stroke="#7A7369" strokeWidth="0.35" />
-                    <line x1="53.0" y1="86.6" x2="60.6" y2="86.6" stroke="#7A7369" strokeWidth="0.35" />
-
-                    {/* Cửa xoay / Lối vào */}
-                    <rect x="53.4" y="80.6" width="1.6" height="3.0" rx="0.3" fill="#821519" />
-                    <rect x="58.6" y="80.6" width="1.6" height="3.0" rx="0.3" fill="#821519" />
-
-                    {/* Quầy vé màu cam đất chuẩn theo Poster gốc */}
-                    <rect x="63.8" y="78.8" width="4.0" height="4.0" rx="0.4" fill="#E8671B" stroke="#B84A09" strokeWidth="0.3" />
-                    <text x="65.8" y="81.4" textAnchor="middle" fill="#FFFFFF" fontSize="0.65" fontWeight="700">
-                      Vé
-                    </text>
-
-                    {/* Mũi tên dẫn vào cổng chính */}
-                    <line x1="56.8" y1="87.0" x2="56.8" y2="78.5" stroke="#821519" strokeWidth="0.45" markerEnd="url(#edge-arrow-active)" />
-
-                    {/* Vòng tròn đỏ "Bạn đang ở đây / You are here" chuẩn theo Poster gốc */}
-                    <circle cx="56.8" cy="74.5" r="1.6" fill="none" stroke="#C5221F" strokeWidth="0.4" />
-                    <circle cx="56.8" cy="74.5" r="0.75" fill="#C5221F" />
-
-                    <text
-                      x="56.8"
-                      y="89.5"
-                      textAnchor="middle"
-                      fill={isSelected || isCong1InNav ? '#821519' : '#2B241E'}
-                      fontSize="1.0"
-                      fontWeight="700"
-                    >
-                      CỔNG 1 (Gate 1)
-                    </text>
-                    <text
-                      x="56.8"
-                      y="91.2"
-                      textAnchor="middle"
-                      fill="#5C5144"
-                      fontSize="0.7"
-                      fontWeight="500"
-                    >
-                      Nguyễn Bỉnh Khiêm
-                    </text>
-                  </g>
-                );
-              })()}
-
-              {/* === LỚP 4: CỔNG 2 (THẢO CẦM VIÊN) & NHÀ MÁI ĐỎ === */}
-              {(() => {
-                const isCong2InNav = isNodeInRoute('node_cong_2');
-                const isSelected = selectedNodeId === 'node_cong_2';
-                return (
-                  <g
-                    style={{ cursor: 'pointer' }}
-                    onClick={() => {
-                      setInternalSelectedNodeId('node_cong_2');
-                      onNodeSelect?.('node_cong_2');
-                    }}
-                  >
-                    <rect
-                      x="9.4"
-                      y="22.6"
-                      width="8.1"
-                      height="11.6"
-                      rx="0.5"
-                      fill="#9C1C24"
-                      stroke="#6B1015"
-                      strokeWidth="0.45"
-                    />
-                    <text x="13.4" y="27.0" textAnchor="middle" fill="#FFFFFF" fontSize="0.85" fontWeight="700">
-                      CỔNG 2
-                    </text>
-                    <text x="13.4" y="29.0" textAnchor="middle" fill="#FFD2D5" fontSize="0.65" fontWeight="600">
-                      Gate 2
-                    </text>
-
-                    {/* Quầy vé Cổng 2 */}
-                    <rect x="11.4" y="35.5" width="4.0" height="4.0" rx="0.4" fill="#E8671B" stroke="#B84A09" strokeWidth="0.3" />
-                    <text x="13.4" y="38.0" textAnchor="middle" fill="#FFFFFF" fontSize="0.65" fontWeight="700">
-                      Vé
-                    </text>
-
-                    <line x1="18.0" y1="28.4" x2="32.5" y2="28.4" stroke="#821519" strokeWidth="0.45" markerEnd="url(#edge-arrow-active)" />
-
-                    <text
-                      x="13.4"
-                      y="42.0"
-                      textAnchor="middle"
-                      fill={isSelected || isCong2InNav ? '#821519' : '#2B241E'}
-                      fontSize="0.75"
-                      fontWeight="600"
-                    >
-                      Thảo Cầm Viên
-                    </text>
-                  </g>
-                );
-              })()}
-
-              {/* === LỚP 5: CÁC MŨI TÊN HƯỚNG THAM QUAN (CHẾ TÁC THEO POSTER GỐC) === */}
-              {AUTHENTIC_TOUR_FLOW_ARROWS.map((arrow, aIdx) => (
-                <line
-                  key={`tour_arrow_${aIdx}`}
-                  x1={arrow.x1}
-                  y1={arrow.y1}
-                  x2={arrow.x2}
-                  y2={arrow.y2}
-                  stroke="#821519"
-                  strokeWidth="0.35"
-                  markerEnd="url(#tour-arrow)"
-                  opacity="0.85"
-                />
-              ))}
+                  )}
+                </>
+              )}
 
               {/* === LỚP 6: ĐƯỜNG DẪN LỘ TRÌNH ĐANG TÌM KIẾM (A* ROUTE) === */}
               {navPathD && (
@@ -1753,22 +1849,30 @@ export const InteractiveFloorPlanMap: React.FC<InteractiveFloorPlanMapProps> = (
                       height={box.height}
                       rx="0.5"
                       fill={
-                        isSelected
-                          ? '#FDE89C'
-                          : isInNav
-                          ? '#FFF0BE'
-                          : isHovered
-                          ? '#F9F1D0'
-                          : '#FFFEE8'
+                        !isMuseumPreset
+                          ? isSelected
+                            ? 'rgba(253, 232, 156, 0.92)'
+                            : isInNav
+                              ? 'rgba(255, 240, 190, 0.88)'
+                              : isHovered
+                                ? 'rgba(249, 241, 208, 0.86)'
+                                : 'rgba(255, 254, 232, 0.80)'
+                          : isSelected
+                            ? '#FDE89C'
+                            : isInNav
+                              ? '#FFF0BE'
+                              : isHovered
+                                ? '#F9F1D0'
+                                : '#FFFEE8'
                       }
                       stroke={
                         isSelected
                           ? '#821519'
                           : isInNav
-                          ? '#C68A1B'
-                          : isHovered
-                          ? '#821519'
-                          : '#2B241E'
+                            ? '#C68A1B'
+                            : isHovered
+                              ? '#821519'
+                              : '#2B241E'
                       }
                       strokeWidth={isSelected ? 1.0 : isInNav ? 0.75 : 0.55}
                     />
@@ -1792,16 +1896,16 @@ export const InteractiveFloorPlanMap: React.FC<InteractiveFloorPlanMapProps> = (
 
                     {/* Badge số thứ tự phòng chuẩn theo Poster Gốc (Hình tròn đỏ sẫm) */}
                     <circle
-                      cx={box.x + 2.2}
-                      cy={box.y + 2.2}
-                      r="1.35"
+                      cx={box.x + (isMuseumPreset ? 2.2 : 1.45)}
+                      cy={box.y + (isMuseumPreset ? 2.2 : 1.45)}
+                      r={isMuseumPreset ? '1.35' : '1.0'}
                       fill={isSelected ? '#D49A1F' : '#821519'}
                     />
                     <text
-                      x={box.x + 2.2}
-                      y={box.y + 2.6}
+                      x={box.x + (isMuseumPreset ? 2.2 : 1.45)}
+                      y={box.y + (isMuseumPreset ? 2.6 : 1.8)}
                       fill="#FFFFFF"
-                      fontSize="0.9"
+                      fontSize={isMuseumPreset ? '0.9' : '0.75'}
                       fontWeight="800"
                       textAnchor="middle"
                     >
@@ -1837,7 +1941,7 @@ export const InteractiveFloorPlanMap: React.FC<InteractiveFloorPlanMapProps> = (
                       const labelCfg = getNodeLabelLines(node);
                       const lines = labelCfg.lines;
                       const fSize = labelCfg.fontSize || 1.1;
-                      const yBase = box.y + box.height / 2 + (labelCfg.yOffset || 0);
+                      const yBase = box.y + box.height / 2 + (isMuseumPreset ? (labelCfg.yOffset || 0) : 0.7);
                       const textColor = isSelected ? '#821519' : '#1A1108';
 
                       if (lines.length === 1) {
@@ -2120,11 +2224,10 @@ export const InteractiveFloorPlanMap: React.FC<InteractiveFloorPlanMapProps> = (
                             background: navStartNodeId === activeNode.id
                               ? (isLight ? 'rgba(34, 197, 94, 0.1)' : 'rgba(34, 197, 94, 0.15)')
                               : (isLight ? 'rgba(0, 0, 0, 0.03)' : 'rgba(255, 255, 255, 0.03)'),
-                            border: `1px solid ${
-                              navStartNodeId === activeNode.id
+                            border: `1px solid ${navStartNodeId === activeNode.id
                                 ? 'rgba(34, 197, 94, 0.4)'
                                 : isLight ? 'rgba(0, 0, 0, 0.08)' : 'rgba(255, 255, 255, 0.08)'
-                            }`,
+                              }`,
                             color: navStartNodeId === activeNode.id ? '#22C55E' : (isLight ? '#475569' : '#94A3B8'),
                             fontSize: 11.5,
                             fontWeight: 500,
@@ -2615,12 +2718,12 @@ export const InteractiveFloorPlanMap: React.FC<InteractiveFloorPlanMapProps> = (
                 {langKey === 'en'
                   ? 'MUSEUM VISIT MAP - 18 EXHIBITION ROOMS'
                   : langKey === 'fr'
-                  ? 'PLAN DE VISITE DU MUSÉE - 18 SALLES D\'EXPOSITION'
-                  : langKey === 'zh'
-                  ? '博物馆参观平面图 - 18个展厅'
-                  : langKey === 'ja'
-                  ? '館内案内図 - 18の展示室'
-                  : 'SƠ ĐỒ THAM QUAN - 18 GIAN PHÒNG TRƯNG BÀY'}
+                    ? 'PLAN DE VISITE DU MUSÉE - 18 SALLES D\'EXPOSITION'
+                    : langKey === 'zh'
+                      ? '博物馆参观平面图 - 18个展厅'
+                      : langKey === 'ja'
+                        ? '館内案内図 - 18の展示室'
+                        : 'SƠ ĐỒ THAM QUAN - 18 GIAN PHÒNG TRƯNG BÀY'}
               </span>
             </div>
             <span className="ifp-heritage-legend-hint">

@@ -551,8 +551,8 @@ function detectRoomsEnclosuresAndLabels(
           chamberArea >= totalMapArea * 0.005 &&
           chamberArea <= totalMapArea * 0.35 &&
           chamberW <= width * 0.85 &&
-          chamberH <= height * 0.38 &&
-          chamberW >= 25 && chamberH >= 20
+          chamberH <= height * 0.45 &&
+          chamberW >= 15 && chamberH >= 15
         ) {
           const cx = sumX / chamberArea;
           const cy = sumY / chamberArea;
@@ -657,45 +657,67 @@ function detectRoomsEnclosuresAndLabels(
   }
 
   // --------------------------------------------------------------------------
-  // LỌC BỎ TRÙNG LẶP & SẮP XẾP LOGIC KHÔNG GIAN
+  // LỌC BỎ TRÙNG LẶP & CHỒNG CHÉO KHUNG (NMS THEO DIỆN TÍCH GIAO NHAU)
   // --------------------------------------------------------------------------
+  // Ưu tiên giữ các gian phòng vừa vặn trước, tránh khung lớn nuốt các phòng nhỏ bên trong
+  const sortedBySize = [...candidateRooms].sort((a, b) => (a.width * a.height) - (b.width * b.height));
   const deduplicatedRooms: typeof candidateRooms = [];
-  for (const room of candidateRooms) {
-    const exists = deduplicatedRooms.some((dr) => {
+  for (const room of sortedBySize) {
+    const rArea = Math.max(0.1, room.width * room.height);
+    const overlapsExisting = deduplicatedRooms.some((dr) => {
       const d = Math.sqrt(Math.pow(dr.centerX - room.centerX, 2) + Math.pow(dr.centerY - room.centerY, 2));
-      return d < 35;
+      if (d < 35) return true;
+
+      const ix1 = Math.max(dr.x, room.x);
+      const iy1 = Math.max(dr.y, room.y);
+      const ix2 = Math.min(dr.x + dr.width, room.x + room.width);
+      const iy2 = Math.min(dr.y + dr.height, room.y + room.height);
+      if (ix2 <= ix1 || iy2 <= iy1) return false;
+      const interArea = (ix2 - ix1) * (iy2 - iy1);
+      const drArea = Math.max(0.1, dr.width * dr.height);
+      return interArea / Math.min(rArea, drArea) > 0.18;
     });
-    if (!exists) {
+    if (!overlapsExisting) {
       deduplicatedRooms.push(room);
     }
   }
 
-  // Sắp xếp thứ tự không gian chuẩn: Từ trên xuống dưới, từ trái sang phải
+  // Sắp xếp thứ tự không gian chuẩn theo từng hàng ngang (trên xuống dưới, trái sang phải)
   deduplicatedRooms.sort((a, b) => {
-    if (Math.abs(a.centerY - b.centerY) > 65) return a.centerY - b.centerY;
+    const rowA = Math.floor((a.centerY / height) / 0.16);
+    const rowB = Math.floor((b.centerY / height) / 0.16);
+    if (rowA !== rowB) return rowA - rowB;
     return a.centerX - b.centerX;
   });
 
-  const alphabet = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L'];
   return deduplicatedRooms.map((r, idx) => {
-    const code = alphabet[idx] || `${idx + 1}`;
+    const num = idx + 1;
+    const code = `P-${num < 10 ? '0' + num : num}`;
     let directionDesc = 'Trung tâm';
     if (r.x < 35 && r.y < 45) directionDesc = 'Cánh Tây';
     else if (r.x > 60 && r.y < 45) directionDesc = 'Cánh Đông';
     else if (r.y > 55) directionDesc = 'Cánh Nam';
     else if (r.y < 30) directionDesc = 'Cánh Bắc';
 
+    // Ô phòng gọn gàng vừa đủ hiển thị số & tên phòng, đặt tại tâm phòng để không che bản vẽ gốc
+    const compactW = Math.round(Math.min(12.5, Math.max(8.5, r.width * 0.6)) * 10) / 10;
+    const compactH = Math.round(Math.min(5.6, Math.max(4.2, r.height * 0.48)) * 10) / 10;
+    const cxPct = (r.centerX / width) * 100;
+    const cyPct = (r.centerY / height) * 100;
+    const compactX = Math.round(Math.max(1, Math.min(99 - compactW, cxPct - compactW / 2)) * 10) / 10;
+    const compactY = Math.round(Math.max(1, Math.min(99 - compactH, cyPct - compactH / 2)) * 10) / 10;
+
     return {
-      id: `node_room_${code}`,
-      code: `GIAN-${code}`,
-      name: `Gian ${code} (${directionDesc})`,
+      id: `node_room_${num}`,
+      code,
+      name: `Phòng ${num} (${directionDesc})`,
       centerX: r.centerX,
       centerY: r.centerY,
       radius: r.radius,
-      x: r.x,
-      y: r.y,
-      width: r.width,
-      height: r.height,
+      x: compactX,
+      y: compactY,
+      width: compactW,
+      height: compactH,
       isEntrance: idx === 0
     };
   });
@@ -921,6 +943,36 @@ const HERITAGE_MUSEUM_HCM_EDGES_CONFIG: { from: number; to: number; dir: ICvDete
   { from: 18, to: 104, dir: 'up', compDir: 'north', label: 'Lên Sân vườn nội viện' }
 ];
 
+async function isLikelyRealWorldPhoto(imageInput: string | Buffer): Promise<{ isPhoto: boolean; meanSat: number; neutralPct: number }> {
+  try {
+    const rawRgb = await sharp(imageInput)
+      .resize(120, 120, { fit: 'inside' })
+      .removeAlpha()
+      .raw()
+      .toBuffer();
+
+    let total = 0;
+    let satSum = 0;
+    let neutralCount = 0;
+    for (let i = 0; i < rawRgb.length; i += 3) {
+      const r = rawRgb[i];
+      const g = rawRgb[i + 1];
+      const b = rawRgb[i + 2];
+      const mx = Math.max(r, g, b);
+      const mn = Math.min(r, g, b);
+      const sat = mx > 0 ? ((mx - mn) * 255) / mx : 0;
+      satSum += sat;
+      if (sat < 45 && mx > 140) neutralCount++;
+      total++;
+    }
+    const meanSat = total > 0 ? satSum / total : 0;
+    const neutralPct = total > 0 ? (neutralCount / total) * 100 : 100;
+    return { isPhoto: meanSat > 65 && neutralPct < 20, meanSat, neutralPct };
+  } catch {
+    return { isPhoto: false, meanSat: 0, neutralPct: 100 };
+  }
+}
+
 async function isHeritageMuseumPosterPattern(imageInput: string | Buffer): Promise<boolean> {
   try {
     const rawRgb = await sharp(imageInput)
@@ -1035,6 +1087,28 @@ export async function analyzeFloorPlanWithPureCV(imageInput: string | Buffer): P
     };
   }
 
+  // KIỂM TRA LỌC ẢNH CHỤP THỰC TẾ (KHÔNG PHẢI SƠ ĐỒ MẶT BẰNG 2D)
+  const photoCheck = await isLikelyRealWorldPhoto(imageInput);
+  if (photoCheck.isPhoto) {
+    console.warn(
+      `[PureCVEngine] Từ chối bóc tách: Ảnh tải lên là ảnh chụp thực tế (meanSat=${photoCheck.meanSat.toFixed(1)}, neutral=${photoCheck.neutralPct.toFixed(1)}%), không phải sơ đồ mặt bằng 2D.`
+    );
+    return {
+      imageWidth: origWidth,
+      imageHeight: origHeight,
+      nodes: [],
+      edges: [],
+      compassOrientation: {
+        detected: false,
+        northAngleDeg: 0,
+        confidence: 0,
+        description: 'Ảnh không phải sơ đồ mặt bằng 2D'
+      },
+      executionTimeMs: Date.now() - startTime,
+      algorithmName: 'Pure-CV-Adaptive-Compass-Tear-Healing-Engine-v2'
+    };
+  }
+
   // 2. Chuẩn hóa kích thước xử lý về độ rộng 800px để đạt hiệu năng xử lý tức thì (< 120ms)
   const normWidth = 800;
   const { data: grayscaleBuffer, info } = await sharp(imageInput)
@@ -1087,7 +1161,7 @@ export async function analyzeFloorPlanWithPureCV(imageInput: string | Buffer): P
     }
   }
 
-  const finalEdges: ICvDetectedEdge[] = [];
+  const candidateEdges: Array<{ i: number; j: number; dist: number; edges: ICvDetectedEdge[] }> = [];
 
   for (let i = 0; i < detectedNodes.length; i++) {
     for (let j = 0; j < detectedNodes.length; j++) {
@@ -1099,6 +1173,24 @@ export async function analyzeFloorPlanWithPureCV(imageInput: string | Buffer): P
       const dy = nodeB.centerY - nodeA.centerY;
       const totalDist = Math.sqrt(dx * dx + dy * dy);
       if (totalDist === 0) continue;
+
+      // Bỏ qua nếu đoạn thẳng đi xuyên qua tâm của một gian phòng thứ 3 ở giữa
+      let blockedByMiddleRoom = false;
+      for (let k = 0; k < detectedNodes.length; k++) {
+        if (k === i || k === j) continue;
+        const nodeC = detectedNodes[k];
+        const t = ((nodeC.centerX - nodeA.centerX) * dx + (nodeC.centerY - nodeA.centerY) * dy) / (totalDist * totalDist);
+        if (t > 0.1 && t < 0.9) {
+          const px = nodeA.centerX + t * dx;
+          const py = nodeA.centerY + t * dy;
+          const distToC = Math.hypot(nodeC.centerX - px, nodeC.centerY - py);
+          if (distToC < Math.max(12, nodeC.radius * 0.85)) {
+            blockedByMiddleRoom = true;
+            break;
+          }
+        }
+      }
+      if (blockedByMiddleRoom) continue;
 
       const ux = dx / totalDist;
       const uy = dy / totalDist;
@@ -1178,8 +1270,9 @@ export async function analyzeFloorPlanWithPureCV(imageInput: string | Buffer): P
           compassInfo.northAngleDeg
         );
 
+        const pairEdges: ICvDetectedEdge[] = [];
         if (primaryDir) {
-          finalEdges.push({
+          pairEdges.push({
             id: `edge_${primaryFrom.id}_to_${primaryTo.id}`,
             fromNodeId: primaryFrom.id,
             toNodeId: primaryTo.id,
@@ -1204,7 +1297,7 @@ export async function analyzeFloorPlanWithPureCV(imageInput: string | Buffer): P
         );
 
         if (returnDir) {
-          finalEdges.push({
+          pairEdges.push({
             id: `edge_${primaryTo.id}_to_${primaryFrom.id}`,
             fromNodeId: primaryTo.id,
             toNodeId: primaryFrom.id,
@@ -1218,7 +1311,42 @@ export async function analyzeFloorPlanWithPureCV(imageInput: string | Buffer): P
             label: isDirected ? `Lối quay lại ${primaryFrom.name}` : `Lối sang ${primaryFrom.name}`
           });
         }
+
+        if (pairEdges.length > 0) {
+          candidateEdges.push({ i, j, dist: totalDist, edges: pairEdges });
+        }
       }
+    }
+  }
+
+  // Giữ khung xương kết nối tối thiểu (MST) + tối đa 2-3 cạnh gần nhất mỗi phòng để tránh rối mạng nhện
+  candidateEdges.sort((a, b) => a.dist - b.dist);
+  const parent = detectedNodes.map((_, idx) => idx);
+  const findRoot = (x: number): number => (parent[x] === x ? x : (parent[x] = findRoot(parent[x])));
+  const degree = new Array(detectedNodes.length).fill(0);
+  const finalEdges: ICvDetectedEdge[] = [];
+  const chosenPairs = new Set<string>();
+
+  for (const cand of candidateEdges) {
+    const ri = findRoot(cand.i);
+    const rj = findRoot(cand.j);
+    if (ri !== rj) {
+      parent[ri] = rj;
+      degree[cand.i]++;
+      degree[cand.j]++;
+      chosenPairs.add(`${cand.i}-${cand.j}`);
+      finalEdges.push(...cand.edges);
+    }
+  }
+
+  for (const cand of candidateEdges) {
+    const key = `${cand.i}-${cand.j}`;
+    if (chosenPairs.has(key)) continue;
+    if (degree[cand.i] < 2 && degree[cand.j] < 3) {
+      degree[cand.i]++;
+      degree[cand.j]++;
+      chosenPairs.add(key);
+      finalEdges.push(...cand.edges);
     }
   }
 

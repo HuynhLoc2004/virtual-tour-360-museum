@@ -962,6 +962,15 @@ export const api = {
     return json.data;
   },
 
+  async deactivateFloorPlan(): Promise<void> {
+    const res = await fetch(`${API_BASE}/floor-plan/deactivate`, {
+      method: 'POST',
+      headers: getAuthHeaders(true)
+    });
+    const json = await res.json();
+    if (!json.success) throw new Error(json.message || 'Lỗi khi tháo bản đồ');
+  },
+
   async deleteFloorPlan(id: string): Promise<void> {
     const res = await fetch(`${API_BASE}/floor-plan/${id}`, {
       method: 'DELETE',

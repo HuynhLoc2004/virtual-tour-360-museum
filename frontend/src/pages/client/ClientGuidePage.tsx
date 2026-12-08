@@ -99,8 +99,11 @@ export const ClientGuidePage: React.FC<ClientGuidePageProps> = ({
               try {
                 sessionStorage.setItem('museum_cached_floor_plan', JSON.stringify(dataFp));
               } catch {}
-            } else if (!floorPlan) {
+            } else {
               setFloorPlan(null);
+              try {
+                sessionStorage.removeItem('museum_cached_floor_plan');
+              } catch {}
             }
             if (Array.isArray(dataRooms)) {
               setAllRooms(dataRooms);
