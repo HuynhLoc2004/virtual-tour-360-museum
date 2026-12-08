@@ -198,6 +198,7 @@ export const PocStitchingPage: React.FC = () => {
   const appendFileInputRef = useRef<HTMLInputElement | null>(null);
   const replaceFileInputRef = useRef<HTMLInputElement | null>(null);
   const [replacingFrameId, setReplacingFrameId] = useState<string | null>(null);
+  const reverifySeqRef = useRef<number>(0);
 
   const [isProcessing, setIsProcessing] = useState(false);
   const [currentStep, setCurrentStep] = useState<number>(0);
@@ -624,25 +625,28 @@ export const PocStitchingPage: React.FC = () => {
       const isPassed = serverEval.passed !== false && serverEval.checks?.overlap?.passed !== false;
       const evalMsg = serverEval.feedback || serverEval.message || (isPassed ? 'Góc phòng đạt chuẩn' : 'Ảnh thay thế chưa đạt chuẩn');
 
-      const updatedList = verifiedFrames.map((item) =>
-        item.id === targetId
-          ? {
-            ...item,
-            file,
-            previewUrl: newPreviewUrl,
-            isVerifying: false,
-            serverPath: json.data.serverPath,
-            evaluation: {
-              ...serverEval,
-              passed: isPassed,
-              score: serverEval.score ?? (isPassed ? 95 : 30),
-              message: evalMsg
+      let nextForReverify: VerifiedFrame[] = [];
+      setVerifiedFrames((prev) => {
+        const mapped = prev.map((item) =>
+          item.id === targetId
+            ? {
+              ...item,
+              file,
+              previewUrl: newPreviewUrl,
+              isVerifying: false,
+              serverPath: json.data.serverPath,
+              evaluation: {
+                ...serverEval,
+                passed: isPassed,
+                score: serverEval.score ?? (isPassed ? 95 : 30),
+                message: evalMsg
+              }
             }
-          }
-          : item
-      );
-
-      setVerifiedFrames(updatedList);
+            : item
+        );
+        nextForReverify = mapped;
+        return mapped;
+      });
       if (!isPassed) {
         const msg = `Góc nhìn ${targetIdx + 1}: ${evalMsg}`;
         setErrorMsg(msg);
@@ -652,8 +656,8 @@ export const PocStitchingPage: React.FC = () => {
       }
 
       // Kiểm tra lại độ khớp của các ảnh liền kề phía sau với ảnh mới thay
-      if (targetIdx + 1 < updatedList.length) {
-        await reverifySequenceOverlap(updatedList);
+      if (targetIdx + 1 < nextForReverify.length) {
+        await reverifySequenceOverlap(nextForReverify);
       }
     } catch (err: any) {
       const msg = err?.message || 'Không thể kiểm tra ảnh thay thế';
@@ -675,15 +679,17 @@ export const PocStitchingPage: React.FC = () => {
 
   // Kiểm tra lại độ khớp chồng lấn giữa các ảnh liền kề sau khi đảo/sắp xếp/xóa
   const reverifySequenceOverlap = async (framesList: VerifiedFrame[]) => {
+    const seqId = ++reverifySeqRef.current;
     if (framesList.length === 0 || framesList.length > 16) return;
     if (!framesList.every((f) => f.serverPath)) return;
 
-    const updated = [...framesList];
+    const evalById = new Map<string, VerifiedFrame['evaluation']>();
     let firstFailMsg: string | null = null;
 
-    for (let i = 0; i < updated.length; i++) {
-      const curr = updated[i];
-      const prev = i > 0 ? updated[i - 1] : undefined;
+    for (let i = 0; i < framesList.length; i++) {
+      if (reverifySeqRef.current !== seqId) return;
+      const curr = framesList[i];
+      const prev = i > 0 ? framesList[i - 1] : undefined;
       try {
         const res = await fetch(`${API_BASE}/stitch/verify-pair`, {
           method: 'POST',
@@ -693,21 +699,18 @@ export const PocStitchingPage: React.FC = () => {
             prevFilePath: prev?.serverPath || ''
           })
         });
+        if (reverifySeqRef.current !== seqId) return;
         const json = await res.json();
         if (json.success && json.data?.evaluation) {
           const ev = json.data.evaluation;
           const isPassed = ev.passed !== false && ev.checks?.overlap?.passed !== false;
           const msg = ev.feedback || ev.message || (isPassed ? 'Góc phòng đạt chuẩn' : 'Ảnh bị lệch hoặc không khớp');
-          updated[i] = {
-            ...curr,
-            isVerifying: false,
-            evaluation: {
-              ...ev,
-              passed: isPassed,
-              score: ev.score ?? (isPassed ? 95 : 30),
-              message: msg
-            }
-          };
+          evalById.set(curr.id, {
+            ...ev,
+            passed: isPassed,
+            score: ev.score ?? (isPassed ? 95 : 30),
+            message: msg
+          });
           if (!isPassed && !firstFailMsg) {
             firstFailMsg = `Góc nhìn ${i + 1}: ${msg}`;
           }
@@ -715,7 +718,13 @@ export const PocStitchingPage: React.FC = () => {
       } catch (_) {}
     }
 
-    setVerifiedFrames(updated);
+    if (reverifySeqRef.current !== seqId) return;
+    setVerifiedFrames((prev) =>
+      prev.map((item) => {
+        const nextEval = evalById.get(item.id);
+        return nextEval ? { ...item, isVerifying: false, evaluation: nextEval } : item;
+      })
+    );
     setErrorMsg(firstFailMsg);
     if (firstFailMsg) {
       showToast(firstFailMsg, 'error');
@@ -768,6 +777,7 @@ export const PocStitchingPage: React.FC = () => {
    * - Với chùm ảnh ít góc (<= 16 ảnh): Thẩm định chất lượng từng tấm theo thời gian thực để hướng dẫn người chụp.
    */
   const verifyFrameSequence = async (files: File[], prefix: string) => {
+    reverifySeqRef.current += 1;
     setErrorMsg(null);
 
     // Xử lý tức thì cho chùm ảnh lớn (tránh nghẽn mạng và đơ trình duyệt khi nạp 50-100 ảnh)
@@ -895,6 +905,7 @@ export const PocStitchingPage: React.FC = () => {
 
   // Xóa 1 frame đã chụp
   const handleRemoveVerifiedFrame = (id: string) => {
+    reverifySeqRef.current += 1;
     const target = verifiedFrames.find((f) => f.id === id);
     if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
     const remaining = verifiedFrames.filter((f) => f.id !== id);
@@ -908,6 +919,7 @@ export const PocStitchingPage: React.FC = () => {
 
   // Xóa danh sách ảnh đã nạp
   const handleClearPhotos = () => {
+    reverifySeqRef.current += 1;
     verifiedFrames.forEach((f) => URL.revokeObjectURL(f.previewUrl));
     batchPreviews.forEach((u) => URL.revokeObjectURL(u));
     setVerifiedFrames([]);
