@@ -1789,7 +1789,7 @@ stitchRouter.post('/realtime/frame', uploadSingleFrame, async (req: Request, res
       success: true,
       frame,
       totalFrames: session?.frames.length || 0,
-      message: `Đã lưu góc ảnh #${frame.index} vào Cloudinary & đưa vào hàng đợi RabbitMQ.`
+      message: `Đã lưu tạm góc ảnh #${frame.index} theo phiên & đưa vào hàng đợi RabbitMQ.`
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, message: err.message });

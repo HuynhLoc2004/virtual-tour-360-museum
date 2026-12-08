@@ -198,17 +198,8 @@ export async function addFrameToSession(
     throw new Error('Định dạng ảnh frame không hợp lệ');
   }
 
-  // Upload lên Cloudinary
-  let cloudinaryUrl = '';
-  try {
-    const cldRes = await uploadToCloudinary(localFilePath, `museum/realtime_scans/${sessionId}`);
-    if (cldRes?.secure_url) {
-      cloudinaryUrl = cldRes.secure_url;
-    }
-  } catch (cldErr: any) {
-    console.warn(`[Realtime Stream] Cloudinary upload cảnh báo (sử dụng link local tạm):`, cldErr.message);
-    cloudinaryUrl = `/uploads/realtime_scans/${sessionId}/${localFilename}`;
-  }
+  // Chỉ lưu tạm cục bộ theo phiên (không upload từng góc lẻ lên Cloudinary để tăng tốc & tránh rác Cloud)
+  const cloudinaryUrl = `/uploads/realtime_scans/${sessionId}/${localFilename}`;
 
   const frame: StreamFrame = {
     index: frameIdx,
@@ -518,6 +509,19 @@ export async function processSessionStitching(sessionId: string): Promise<void> 
 
     broadcastRealtimeEvent('rooms_updated', session.result);
     saveSessionToDisk(session);
+
+    // Dọn dẹp các ảnh góc lẻ tạm sau khi đã ghép & đồng bộ ảnh 360° cuối lên Cloud (giữ session.json để client tra cứu status)
+    try {
+      const sessionDir = path.join(REALTIME_DIR, sessionId);
+      if (fs.existsSync(sessionDir)) {
+        for (const f of fs.readdirSync(sessionDir)) {
+          if (f.startsWith('frame_')) {
+            try { fs.unlinkSync(path.join(sessionDir, f)); } catch (_) {}
+          }
+        }
+      }
+    } catch (_) {}
+
     console.log(`[Realtime Stream Service] Phiên quét ${sessionId} đã hoàn tất ghép thành công: ${finalPanoramaUrl}`);
   } catch (err: any) {
     session.status = 'failed';

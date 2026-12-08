@@ -758,7 +758,8 @@ export async function executeComprehensiveCleanup(options: {
       path.join(process.cwd(), 'scratch'),
       path.join(process.cwd(), 'storage', 'temp'),
       path.join(process.cwd(), 'public', 'uploads', 'temp'),
-      path.join(process.cwd(), 'public', 'uploads', 'temp_raw')
+      path.join(process.cwd(), 'public', 'uploads', 'temp_raw'),
+      path.join(process.cwd(), 'public', 'uploads', 'realtime_scans')
     ];
     const halfHourAgo = Date.now() - 30 * 60 * 1000;
 
@@ -770,8 +771,9 @@ export async function executeComprehensiveCleanup(options: {
             const fp = path.join(d, item);
             try {
               const stat = fs.statSync(fp);
-              // Tránh xóa nhầm job đang xử lý ngay lúc này (< 30 phút)
-              if (stat.mtimeMs < halfHourAgo || !item.startsWith('job_')) {
+              // Tránh xóa nhầm job/phiên quét đang xử lý ngay lúc này (< 30 phút)
+              const isRealtimeDir = d.endsWith('realtime_scans');
+              if (stat.mtimeMs < halfHourAgo || (!item.startsWith('job_') && !isRealtimeDir)) {
                 if (stat.isDirectory()) {
                   fs.rmSync(fp, { recursive: true, force: true });
                   tempFilesCount++;
