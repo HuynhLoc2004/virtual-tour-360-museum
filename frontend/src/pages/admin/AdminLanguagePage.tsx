@@ -69,6 +69,7 @@ export const AdminLanguagePage: React.FC = () => {
   const [showAddModal, setShowAddModal] = useState(false);
   const [testingCode, setTestingCode] = useState<string | null>(null);
   const [previewAudio, setPreviewAudio] = useState<{ url: string; langName: string; flag: string } | null>(null);
+  const [syncingUiCode, setSyncingUiCode] = useState<string | null>(null);
 
   // Search & Filter & Pagination state (Chuẩn 6 - 9 - 12 - 18 - 24)
   const [searchQuery, setSearchQuery] = useState('');
@@ -170,6 +171,20 @@ export const AdminLanguagePage: React.FC = () => {
   useEffect(() => {
     setCurrentPage(1);
   }, [searchQuery, statusFilter]);
+
+  // Đồng bộ nhanh gói từ điển UI cho 1 ngôn ngữ (không tự tạo Voice MP3)
+  const handleSyncUiLanguage = async (lang: LanguageItem) => {
+    if (lang.isDefault) return;
+    try {
+      setSyncingUiCode(lang.code);
+      const res = await api.syncLanguage(lang.code, false);
+      showToast(res?.message || `Đã đồng bộ giao diện UI cho [${lang.nativeName}]`, 'success');
+    } catch (err: any) {
+      showToast('Lỗi đồng bộ UI: ' + err.message, 'error');
+    } finally {
+      setSyncingUiCode(null);
+    }
+  };
 
   // Bật/Tắt trạng thái Active của ngôn ngữ
   const handleToggleActive = async (lang: LanguageItem) => {
@@ -700,6 +715,26 @@ export const AdminLanguagePage: React.FC = () => {
                         {/* THAO TÁC */}
                         <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
                           <div style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'flex-end', gap: 8, whiteSpace: 'nowrap' }}>
+                            {!lang.isDefault && (
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-sm"
+                                onClick={() => handleSyncUiLanguage(lang)}
+                                disabled={syncingUiCode === lang.code}
+                                title="Đồng bộ nhanh gói từ điển giao diện UI (không tự tạo Voice MP3)"
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: 5,
+                                  padding: '6px 10px',
+                                  whiteSpace: 'nowrap',
+                                  flexShrink: 0
+                                }}
+                              >
+                                <RefreshCw size={13} className={syncingUiCode === lang.code ? 'spin' : ''} />
+                                <span>{syncingUiCode === lang.code ? 'Đang đồng bộ' : 'Đồng bộ UI'}</span>
+                              </button>
+                            )}
                             <button
                               type="button"
                               className="btn btn-secondary btn-sm"
