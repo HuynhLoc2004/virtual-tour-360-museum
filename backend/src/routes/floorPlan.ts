@@ -5,8 +5,8 @@ import multer from 'multer';
 import path from 'path';
 import fs from 'fs';
 import { FloorPlanMapModel, FloorPlanNavSettingModel, FloorPlanNavLogModel } from '../models/FloorPlanMap.js';
-import { SystemLogModel } from '../models/SystemLog.js';
 import { RoomModel } from '../models/Room.js';
+import { systemLogger } from '../services/systemLogger.js';
 import { analyzeFloorPlanImage } from '../services/floorPlanAnalyzer.js';
 import { uploadToCloudinary } from '../services/cloudinary.js';
 import { getSystemBrandingConfig } from '../models/SystemBranding.js';
@@ -437,6 +437,8 @@ floorPlanRouter.delete('/:id', async (req: Request, res: Response) => {
  * Admin tải ảnh sơ đồ mặt bằng lên -> Server dùng Sharp & thuật toán Topo phân tích phòng và hướng cửa
  */
 floorPlanRouter.post('/analyze', upload.single('file'), async (req: Request, res: Response) => {
+  const analyzeStart = Date.now();
+  res.locals.skipAutoSystemLog = true;
   try {
     let localFilePath = '';
     let finalImageUrl = req.body.imageUrl || '';
@@ -500,6 +502,29 @@ floorPlanRouter.post('/analyze', upload.single('file'), async (req: Request, res
       broadcastRealtimeEvent('floor_plan_updated', analyzedMap);
     }
 
+    const durationMs = Date.now() - analyzeStart;
+    void systemLogger
+      .success(
+        'FLOOR_PLAN',
+        'ANALYZE_FLOOR_PLAN',
+        `[FLOOR_PLAN] Phân tích thành công "${analyzedMap.title}" (${analyzedMap.analysisAlgorithm}): ${analyzedMap.nodes.length} phòng, ${analyzedMap.edges.length} cạnh | ${durationMs}ms`,
+        {
+          req,
+          statusCode: 200,
+          durationMs,
+          resource: '/api/floor-plan/analyze',
+          details: {
+            id: analyzedMap.id,
+            title: analyzedMap.title,
+            algorithm: analyzedMap.analysisAlgorithm,
+            nodeCount: analyzedMap.nodes.length,
+            edgeCount: analyzedMap.edges.length
+          },
+          tags: ['floorplan', 'ocr', 'clip']
+        }
+      )
+      .catch(() => {});
+
     res.json({
       success: true,
       message: 'Phân tích sơ đồ mặt bằng thành công bằng thuật toán Sharp & Topo không gian',
@@ -511,8 +536,35 @@ floorPlanRouter.post('/analyze', upload.single('file'), async (req: Request, res
       }
     });
   } catch (error: any) {
+    const durationMs = Date.now() - analyzeStart;
     console.error('[FloorPlanRoute Analyze Error]:', error);
     const status = error?.statusCode === 400 ? 400 : 500;
+    if (status === 400) {
+      void systemLogger
+        .warn(
+          'FLOOR_PLAN',
+          'REJECT_NON_FLOOR_PLAN',
+          `[CLIP_GATE] Từ chối ảnh không phải sơ đồ (${durationMs}ms): ${error.message}`,
+          {
+            req,
+            statusCode: 400,
+            durationMs,
+            resource: '/api/floor-plan/analyze',
+            tags: ['floorplan', 'clip', 'rejected']
+          }
+        )
+        .catch(() => {});
+    } else {
+      void systemLogger
+        .error('FLOOR_PLAN', 'ANALYZE_FLOOR_PLAN_ERROR', error.message || 'Lỗi trong quá trình phân tích ảnh sơ đồ', error, {
+          req,
+          statusCode: status,
+          durationMs,
+          resource: '/api/floor-plan/analyze',
+          tags: ['floorplan', 'error']
+        })
+        .catch(() => {});
+    }
     res.status(status).json({
       success: false,
       message: error.message || 'Lỗi trong quá trình phân tích ảnh sơ đồ'
@@ -882,27 +934,34 @@ floorPlanRouter.post('/navigate', async (req: Request, res: Response) => {
         `================================================================\n`
     );
 
-    void SystemLogModel.create({
-      level: 'SUCCESS',
-      module: 'SYSTEM',
-      action: 'BENCHMARK_FLOORPLAN_NAVIGATE',
-      message: `[BENCHMARK] Tìm đường ${startNode.name} -> ${endNode.name} | ${navEngine} | ${algoDurationMs}ms | Voice ${ttsDurationMs}ms | Total ${totalDurationMs}ms`,
-      durationMs: Math.round(totalDurationMs),
-      details: {
-        startNodeName: startNode.name,
-        endNodeName: endNode.name,
-        nodeCount,
-        edgeCount,
-        navEngine,
-        stepsCount: steps.length,
-        totalDistance: pathResult.totalDistance,
-        algoDurationMs,
-        ttsDurationMs,
-        totalDurationMs,
-        lang
-      },
-      tags: ['benchmark', 'floorplan', 'dijkstra']
-    }).catch(() => {});
+    res.locals.skipAutoSystemLog = true;
+    void systemLogger
+      .success(
+        'FLOOR_PLAN',
+        'BENCHMARK_FLOORPLAN_NAVIGATE',
+        `[BENCHMARK] Tìm đường ${startNode.name} -> ${endNode.name} | ${navEngine} | ${algoDurationMs}ms | Voice ${ttsDurationMs}ms | Total ${totalDurationMs}ms`,
+        {
+          req,
+          statusCode: 200,
+          durationMs: Math.round(totalDurationMs),
+          resource: '/api/floor-plan/navigate',
+          details: {
+            startNodeName: startNode.name,
+            endNodeName: endNode.name,
+            nodeCount,
+            edgeCount,
+            navEngine,
+            stepsCount: steps.length,
+            totalDistance: pathResult.totalDistance,
+            algoDurationMs,
+            ttsDurationMs,
+            totalDurationMs,
+            lang
+          },
+          tags: ['benchmark', 'floorplan', 'dijkstra']
+        }
+      )
+      .catch(() => {});
 
     // 5. Lưu vết nhật ký tìm đường vào PostgreSQL & MongoDB (Dữ liệu thật 100%)
     const navLogData = {
