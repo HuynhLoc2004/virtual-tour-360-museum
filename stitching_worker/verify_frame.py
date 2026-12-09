@@ -54,14 +54,14 @@ def verify_frame(curr_path: str, prev_path: str = None, live_mode: bool = False)
 
     # 1. Sharpness (Laplacian variance)
     lap_var = float(cv2.Laplacian(gray, cv2.CV_64F).var())
-    sharp_min = 10.0 if live_mode else 18.0
+    sharp_min = 4.0 if live_mode else 18.0
     sharp_ok = lap_var >= sharp_min
     sharp_score = min(100, int(round(min(lap_var, 180.0) / 180.0 * 100)))
 
     # 2. Brightness (mean luminance)
     mean_luma = float(np.mean(gray))
-    luma_min = 12.0 if live_mode else 20.0
-    luma_max = 248.0 if live_mode else 245.0
+    luma_min = 6.0 if live_mode else 20.0
+    luma_max = 250.0 if live_mode else 245.0
     bright_ok = luma_min <= mean_luma <= luma_max
     bright_label = (
         "Ánh sáng đạt chuẩn"
@@ -73,7 +73,7 @@ def verify_frame(curr_path: str, prev_path: str = None, live_mode: bool = False)
     sift = cv2.SIFT_create(nfeatures=1500 if live_mode else 800)
     kps, descs = sift.detectAndCompute(gray_feat, None)
     feat_count = len(kps) if kps is not None else 0
-    feat_min = 15 if live_mode else 25
+    feat_min = 10 if live_mode else 25
     feat_ok = feat_count >= feat_min and descs is not None
 
     checks = {
@@ -122,7 +122,7 @@ def verify_frame(curr_path: str, prev_path: str = None, live_mode: bool = False)
             if descs_p is not None and descs is not None and len(descs_p) >= 6 and len(descs) >= 6:
                 bf = cv2.BFMatcher(cv2.NORM_L2)
                 raw_matches = bf.knnMatch(descs_p, descs, k=2)
-                ratio_thresh = 0.78 if live_mode else 0.75
+                ratio_thresh = 0.75
                 good = []
                 for pair in raw_matches:
                     if len(pair) == 2 and pair[0].distance < ratio_thresh * pair[1].distance:
@@ -132,11 +132,10 @@ def verify_frame(curr_path: str, prev_path: str = None, live_mode: bool = False)
                     pts_p = np.float32([kps_p[m.queryIdx].pt for m in good]).reshape(-1, 1, 2)
                     pts_c = np.float32([kps[m.trainIdx].pt for m in good]).reshape(-1, 1, 2)
                     if live_mode:
-                        # 3D camera rotation induces perspective homography, not flat 2D affine
-                        H, mask = cv2.findHomography(pts_p, pts_c, cv2.RANSAC, 10.0)
+                        # 3D camera rotation induces perspective homography; do NOT compute 2D roll from H
+                        H, mask = cv2.findHomography(pts_p, pts_c, cv2.RANSAC, 8.0)
                         if H is not None and mask is not None:
                             inliers = int(mask.ravel().sum())
-                            roll_deg = abs(math.degrees(math.atan2(float(H[1, 0]), float(H[0, 0]))))
                         else:
                             inliers = 0
                     else:
@@ -153,14 +152,13 @@ def verify_frame(curr_path: str, prev_path: str = None, live_mode: bool = False)
                     inliers = len(good)
 
             min_inliers = 5 if live_mode else 10
-            max_roll = 35.0 if live_mode else 20.0
             if inliers < min_inliers:
                 overlap_ok = False
                 overlap_label = f"Lệch góc / không khớp ảnh trước ({inliers} điểm)"
                 reasons.append(
-                    f"lệch góc hoặc không trùng khớp vùng giao thoa với ảnh trước (chỉ khớp {inliers} điểm)"
+                    f"không trùng khớp vùng giao thoa với ảnh trước (chỉ khớp {inliers} điểm)"
                 )
-            elif roll_deg > max_roll:
+            elif (not live_mode) and roll_deg > 20.0:
                 overlap_ok = False
                 overlap_label = f"Nghiêng trục quá mức ({roll_deg:.1f}°)"
                 reasons.append(f"ảnh bị nghiêng trục {roll_deg:.1f}° so với ảnh trước")
