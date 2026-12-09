@@ -50,7 +50,8 @@ const storage = multer.diskStorage({
   filename: (req, file, cb) => {
     const ext = path.extname(file.originalname).toLowerCase() || '.jpg';
     const cleanName = path.basename(file.originalname, ext).replace(/[^a-zA-Z0-9_-]/g, '_');
-    cb(null, `pano_${Date.now()}_${cleanName}${ext}`);
+    const prefix = req.path.includes('branding') ? 'brand' : 'pano';
+    cb(null, `${prefix}_${Date.now()}_${cleanName}${ext}`);
   }
 });
 
