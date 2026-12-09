@@ -170,11 +170,14 @@ const VERIFY_FRAME_SCRIPT = path.join(path.dirname(STITCHER_SCRIPT), 'verify_fra
 /**
  * Chạy Python OpenCV/SIFT để kiểm tra độ nét, độ sáng, đặc trưng và độ khớp chồng lấn với ảnh trước.
  */
-const runFrameVerification = (currPath: string, prevPath?: string): Promise<any> => {
+const runFrameVerification = (currPath: string, prevPath?: string, liveMode: boolean = false): Promise<any> => {
   return new Promise((resolve, reject) => {
     const args = [VERIFY_FRAME_SCRIPT, currPath];
     if (prevPath && fs.existsSync(prevPath)) {
       args.push(prevPath);
+    }
+    if (liveMode) {
+      args.push('--live');
     }
     const py = spawn(PYTHON_PATH, args);
     let stdout = '';
@@ -1767,6 +1770,7 @@ stitchRouter.post('/realtime/frame', uploadSingleFrame, async (req: Request, res
     const sectorIndex = req.body.sectorIndex !== undefined && req.body.sectorIndex !== ''
       ? parseInt(String(req.body.sectorIndex), 10)
       : undefined;
+    const totalSectors = Math.max(4, parseInt(String(req.body?.totalSectors || '8'), 10) || 8);
     const skipOverlapCheck = String(req.body?.skipOverlapCheck || '').toLowerCase() === 'true';
 
     let inputData: Buffer | string | null = null;
@@ -1803,28 +1807,48 @@ stitchRouter.post('/realtime/frame', uploadSingleFrame, async (req: Request, res
             (f) => f.sectorIndex !== sectorIndex && f.localPath && fs.existsSync(f.localPath)
           );
 
-          let prevVerifyPath: string | undefined;
+          const candidatePrevPaths: string[] = [];
           if (otherFrames.length > 0) {
             if (sectorIndex !== undefined) {
-              const adjacentFrame =
-                otherFrames.find((f) => f.sectorIndex === sectorIndex - 1) ||
-                otherFrames.find((f) => f.sectorIndex === sectorIndex + 1) ||
-                otherFrames[otherFrames.length - 1];
-              prevVerifyPath = adjacentFrame?.localPath;
+              const leftIdx = (sectorIndex - 1 + totalSectors) % totalSectors;
+              const rightIdx = (sectorIndex + 1) % totalSectors;
+              const leftFrame = otherFrames.find((f) => f.sectorIndex === leftIdx);
+              const rightFrame = otherFrames.find((f) => f.sectorIndex === rightIdx);
+              if (leftFrame?.localPath) candidatePrevPaths.push(leftFrame.localPath);
+              if (rightFrame?.localPath && rightFrame.localPath !== leftFrame?.localPath) {
+                candidatePrevPaths.push(rightFrame.localPath);
+              }
+              if (candidatePrevPaths.length === 0) {
+                const latest = otherFrames[otherFrames.length - 1];
+                if (latest?.localPath) candidatePrevPaths.push(latest.localPath);
+              }
             } else {
-              prevVerifyPath = otherFrames[otherFrames.length - 1]?.localPath;
+              const latest = otherFrames[otherFrames.length - 1];
+              if (latest?.localPath) candidatePrevPaths.push(latest.localPath);
             }
           }
 
           try {
-            const evaluation = await runFrameVerification(currVerifyPath, prevVerifyPath);
-            const overlapPassed = evaluation?.checks?.overlap?.passed !== false;
-            if (evaluation && (evaluation.passed === false || !overlapPassed)) {
+            let finalEval: any = null;
+            if (candidatePrevPaths.length === 0) {
+              finalEval = await runFrameVerification(currVerifyPath, undefined, true);
+            } else {
+              for (const prevPath of candidatePrevPaths) {
+                const ev = await runFrameVerification(currVerifyPath, prevPath, true);
+                finalEval = ev;
+                const overlapOk = ev?.checks?.overlap?.passed !== false;
+                if (ev && ev.passed !== false && overlapOk) {
+                  break;
+                }
+              }
+            }
+            const overlapPassed = finalEval?.checks?.overlap?.passed !== false;
+            if (finalEval && (finalEval.passed === false || !overlapPassed)) {
               return res.status(400).json({
                 success: false,
                 code: 'FRAME_OVERLAP_OR_QUALITY_FAILED',
-                message: evaluation.feedback || 'Góc ảnh bị lệch hoặc không khớp vùng giao thoa với góc trước.',
-                evaluation
+                message: finalEval.feedback || 'Góc ảnh bị lệch hoặc không khớp vùng giao thoa với góc trước.',
+                evaluation: finalEval
               });
             }
           } catch (verifyErr: any) {

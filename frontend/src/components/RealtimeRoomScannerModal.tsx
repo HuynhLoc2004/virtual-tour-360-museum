@@ -74,6 +74,8 @@ export const RealtimeRoomScannerModal: React.FC<RealtimeRoomScannerModalProps> =
 
   // Tham chiếu con quay hồi chuyển & căn góc thực tế
   const initialHeadingRef = useRef<number | null>(null);
+  const latestRawHeadingRef = useRef<number | null>(null);
+  const capturedCountRef = useRef<number>(0);
   const lastHeadingRef = useRef<number>(0);
   const lastCapturedHeadingRef = useRef<number>(-999);
   const steadyTimeRef = useRef<number>(0);
@@ -132,12 +134,16 @@ export const RealtimeRoomScannerModal: React.FC<RealtimeRoomScannerModalProps> =
   // Tính toán số góc đã chụp và góc còn thiếu
   const totalSectors = sectors.length;
   const capturedCount = sectors.filter((s) => s.isCaptured).length;
+  capturedCountRef.current = capturedCount;
   const isComplete = capturedCount >= totalSectors;
   const minRequired = totalSectors === 8 ? 6 : 8;
   const isReadyToStitch = capturedCount >= minRequired;
 
   const stepAngle = 360 / totalSectors;
-  const aimingSectorId = hasGyro ? Math.round(currentHeading / stepAngle) % totalSectors : selectedSectorId;
+  const effectiveUseGyro = hasGyro && isAutoDetecting;
+  const aimingSectorId = effectiveUseGyro
+    ? Math.round(currentHeading / stepAngle) % totalSectors
+    : selectedSectorId;
   const activeSector = sectors[aimingSectorId] || sectors[0];
   const targetSector = sectors.find((s) => !s.isCaptured) || sectors[0];
 
@@ -191,6 +197,7 @@ export const RealtimeRoomScannerModal: React.FC<RealtimeRoomScannerModalProps> =
         const formData = new FormData();
         formData.append('sessionId', sid);
         formData.append('sectorIndex', String(sectorIdx));
+        formData.append('totalSectors', String(totalSectors));
         formData.append('frame', blob, `frame_sector_${sectorIdx}.jpg`);
 
         const res = await fetch(`${API_BASE}/stitch/realtime/frame`, {
@@ -217,7 +224,7 @@ export const RealtimeRoomScannerModal: React.FC<RealtimeRoomScannerModalProps> =
         return { ok: false, message: errMsg };
       }
     },
-    [ensureServerSession, showVerifyWarning]
+    [ensureServerSession, showVerifyWarning, totalSectors]
   );
 
   // Chụp một khung hình chính xác cho góc chỉ định
@@ -308,8 +315,11 @@ export const RealtimeRoomScannerModal: React.FC<RealtimeRoomScannerModalProps> =
 
     if (rawHeading !== null && !isNaN(rawHeading)) {
       setHasGyro(true);
-      if (initialHeadingRef.current === null) {
+      latestRawHeadingRef.current = rawHeading;
+      if (capturedCountRef.current === 0 || initialHeadingRef.current === null) {
         initialHeadingRef.current = rawHeading;
+        setCurrentHeading(0);
+        return;
       }
       const rel = (rawHeading - initialHeadingRef.current + 360) % 360;
       setCurrentHeading(rel);
@@ -1513,11 +1523,16 @@ export const RealtimeRoomScannerModal: React.FC<RealtimeRoomScannerModalProps> =
           }}
         >
           {sectors.map((sec) => {
-            const isActive = sec.id === (hasGyro ? aimingSectorId : selectedSectorId);
+            const isActive = sec.id === (effectiveUseGyro ? aimingSectorId : selectedSectorId);
             return (
               <div
                 key={sec.id}
-                onClick={() => setSelectedSectorId(sec.id)}
+                onClick={() => {
+                  setSelectedSectorId(sec.id);
+                  if (hasGyro && isAutoDetecting) {
+                    setIsAutoDetecting(false);
+                  }
+                }}
                 style={{
                   position: 'relative',
                   width: 40,

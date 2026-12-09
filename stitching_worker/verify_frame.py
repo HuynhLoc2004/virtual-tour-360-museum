@@ -13,7 +13,7 @@ def resize_max(img, max_dim=720):
     return img
 
 
-def verify_frame(curr_path: str, prev_path: str = None):
+def verify_frame(curr_path: str, prev_path: str = None, live_mode: bool = False):
     img = cv2.imread(curr_path, cv2.IMREAD_COLOR)
     if img is None:
         return {
@@ -44,28 +44,37 @@ def verify_frame(curr_path: str, prev_path: str = None):
             "feedback": f"Độ phân giải ảnh quá thấp ({orig_w}x{orig_h}), yêu cầu tối thiểu 320px.",
         }
 
-    small = resize_max(img, 720)
+    small = resize_max(img, 960 if live_mode else 720)
     gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+    if live_mode:
+        clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+        gray_feat = clahe.apply(gray)
+    else:
+        gray_feat = gray
 
     # 1. Sharpness (Laplacian variance)
     lap_var = float(cv2.Laplacian(gray, cv2.CV_64F).var())
-    sharp_ok = lap_var >= 18.0
+    sharp_min = 10.0 if live_mode else 18.0
+    sharp_ok = lap_var >= sharp_min
     sharp_score = min(100, int(round(min(lap_var, 180.0) / 180.0 * 100)))
 
     # 2. Brightness (mean luminance)
     mean_luma = float(np.mean(gray))
-    bright_ok = 20.0 <= mean_luma <= 245.0
+    luma_min = 12.0 if live_mode else 20.0
+    luma_max = 248.0 if live_mode else 245.0
+    bright_ok = luma_min <= mean_luma <= luma_max
     bright_label = (
         "Ánh sáng đạt chuẩn"
         if bright_ok
-        else ("Ảnh quá tối" if mean_luma < 20.0 else "Ảnh bị cháy sáng")
+        else ("Ảnh quá tối" if mean_luma < luma_min else "Ảnh bị cháy sáng")
     )
 
     # 3. SIFT features
-    sift = cv2.SIFT_create(nfeatures=800)
-    kps, descs = sift.detectAndCompute(gray, None)
+    sift = cv2.SIFT_create(nfeatures=1500 if live_mode else 800)
+    kps, descs = sift.detectAndCompute(gray_feat, None)
     feat_count = len(kps) if kps is not None else 0
-    feat_ok = feat_count >= 25 and descs is not None
+    feat_min = 15 if live_mode else 25
+    feat_ok = feat_count >= feat_min and descs is not None
 
     checks = {
         "sharpness": {
@@ -87,7 +96,7 @@ def verify_frame(curr_path: str, prev_path: str = None):
 
     reasons = []
     if not sharp_ok:
-        reasons.append(f"ảnh quá mờ (độ nét {lap_var:.1f} < 18)")
+        reasons.append(f"ảnh quá mờ (độ nét {lap_var:.1f} < {int(sharp_min)})")
     if not bright_ok:
         reasons.append(bright_label.lower())
     if not feat_ok:
@@ -98,48 +107,64 @@ def verify_frame(curr_path: str, prev_path: str = None):
     if prev_path:
         prev_img = cv2.imread(prev_path, cv2.IMREAD_COLOR)
         if prev_img is not None:
-            prev_small = resize_max(prev_img, 720)
+            prev_small = resize_max(prev_img, 960 if live_mode else 720)
             prev_gray = cv2.cvtColor(prev_small, cv2.COLOR_BGR2GRAY)
-            kps_p, descs_p = sift.detectAndCompute(prev_gray, None)
+            if live_mode:
+                prev_gray_feat = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(prev_gray)
+            else:
+                prev_gray_feat = prev_gray
+            kps_p, descs_p = sift.detectAndCompute(prev_gray_feat, None)
 
             inliers = 0
             roll_deg = 0.0
             dy_ratio = 0.0
 
-            if descs_p is not None and descs is not None and len(descs_p) >= 8 and len(descs) >= 8:
+            if descs_p is not None and descs is not None and len(descs_p) >= 6 and len(descs) >= 6:
                 bf = cv2.BFMatcher(cv2.NORM_L2)
                 raw_matches = bf.knnMatch(descs_p, descs, k=2)
+                ratio_thresh = 0.78 if live_mode else 0.75
                 good = []
                 for pair in raw_matches:
-                    if len(pair) == 2 and pair[0].distance < 0.75 * pair[1].distance:
+                    if len(pair) == 2 and pair[0].distance < ratio_thresh * pair[1].distance:
                         good.append(pair[0])
 
-                if len(good) >= 8:
+                if len(good) >= (6 if live_mode else 8):
                     pts_p = np.float32([kps_p[m.queryIdx].pt for m in good]).reshape(-1, 1, 2)
                     pts_c = np.float32([kps[m.trainIdx].pt for m in good]).reshape(-1, 1, 2)
-                    M, mask = cv2.estimateAffinePartial2D(
-                        pts_p, pts_c, method=cv2.RANSAC, ransacReprojThreshold=6.0
-                    )
-                    if M is not None and mask is not None:
-                        inliers = int(mask.ravel().sum())
-                        roll_deg = abs(math.degrees(math.atan2(float(M[1, 0]), float(M[0, 0]))))
-                        dy_ratio = abs(float(M[1, 2])) / float(max(1, small.shape[0]))
+                    if live_mode:
+                        # 3D camera rotation induces perspective homography, not flat 2D affine
+                        H, mask = cv2.findHomography(pts_p, pts_c, cv2.RANSAC, 10.0)
+                        if H is not None and mask is not None:
+                            inliers = int(mask.ravel().sum())
+                            roll_deg = abs(math.degrees(math.atan2(float(H[1, 0]), float(H[0, 0]))))
+                        else:
+                            inliers = 0
                     else:
-                        inliers = 0
+                        M, mask = cv2.estimateAffinePartial2D(
+                            pts_p, pts_c, method=cv2.RANSAC, ransacReprojThreshold=6.0
+                        )
+                        if M is not None and mask is not None:
+                            inliers = int(mask.ravel().sum())
+                            roll_deg = abs(math.degrees(math.atan2(float(M[1, 0]), float(M[0, 0]))))
+                            dy_ratio = abs(float(M[1, 2])) / float(max(1, small.shape[0]))
+                        else:
+                            inliers = 0
                 else:
                     inliers = len(good)
 
-            if inliers < 10:
+            min_inliers = 5 if live_mode else 10
+            max_roll = 35.0 if live_mode else 20.0
+            if inliers < min_inliers:
                 overlap_ok = False
                 overlap_label = f"Lệch góc / không khớp ảnh trước ({inliers} điểm)"
                 reasons.append(
                     f"lệch góc hoặc không trùng khớp vùng giao thoa với ảnh trước (chỉ khớp {inliers} điểm)"
                 )
-            elif roll_deg > 20.0:
+            elif roll_deg > max_roll:
                 overlap_ok = False
                 overlap_label = f"Nghiêng trục quá mức ({roll_deg:.1f}°)"
                 reasons.append(f"ảnh bị nghiêng trục {roll_deg:.1f}° so với ảnh trước")
-            elif dy_ratio > 0.32:
+            elif (not live_mode) and dy_ratio > 0.32:
                 overlap_ok = False
                 overlap_label = f"Lệch cao độ dọc ({dy_ratio*100:.0f}%)"
                 reasons.append("ảnh bị lệch cao độ dọc quá mức so với ảnh trước")
@@ -181,10 +206,13 @@ if __name__ == "__main__":
         print(json.dumps({"passed": False, "is_usable": False, "score": 0, "feedback": "Thiếu đường dẫn ảnh"}))
         sys.exit(1)
 
-    curr = sys.argv[1]
-    prev = sys.argv[2] if len(sys.argv) >= 3 and sys.argv[2] else None
+    args = sys.argv[1:]
+    live_mode = "--live" in args
+    pos_args = [a for a in args if a != "--live"]
+    curr = pos_args[0]
+    prev = pos_args[1] if len(pos_args) >= 2 and pos_args[1] else None
     try:
-        result = verify_frame(curr, prev)
+        result = verify_frame(curr, prev, live_mode=live_mode)
         print(json.dumps(result, ensure_ascii=False))
     except Exception as e:
         print(json.dumps({"passed": False, "is_usable": False, "score": 0, "feedback": f"Lỗi kiểm tra ảnh: {str(e)}"}, ensure_ascii=False))
