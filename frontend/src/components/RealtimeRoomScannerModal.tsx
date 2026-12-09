@@ -113,6 +113,22 @@ export const RealtimeRoomScannerModal: React.FC<RealtimeRoomScannerModalProps> =
   const [stitchProgress, setStitchProgress] = useState(0);
   const [stitchMessage, setStitchMessage] = useState<string>('');
 
+  // Kiểm tra độ khớp góc (overlap) & chất lượng ảnh khi quét trực tiếp
+  const [verifyingSectorId, setVerifyingSectorId] = useState<number | null>(null);
+  const [frameVerifyWarning, setFrameVerifyWarning] = useState<string | null>(null);
+  const verifyWarningTimerRef = useRef<any>(null);
+  const lastRejectedAtRef = useRef<number>(0);
+
+  const showVerifyWarning = useCallback((msg: string) => {
+    setFrameVerifyWarning(msg);
+    if (verifyWarningTimerRef.current) {
+      clearTimeout(verifyWarningTimerRef.current);
+    }
+    verifyWarningTimerRef.current = setTimeout(() => {
+      setFrameVerifyWarning(null);
+    }, 5500);
+  }, []);
+
   // Tính toán số góc đã chụp và góc còn thiếu
   const totalSectors = sectors.length;
   const capturedCount = sectors.filter((s) => s.isCaptured).length;
@@ -158,9 +174,14 @@ export const RealtimeRoomScannerModal: React.FC<RealtimeRoomScannerModalProps> =
     throw new Error(json.message || 'Không thể tạo phiên quét realtime');
   }, []);
 
-  // Upload frame lên Server theo sectorIndex
+  // Upload frame lên Server theo sectorIndex (kèm kiểm tra overlap với góc trước)
   const uploadSectorFrame = useCallback(
-    async (blob: Blob, sectorIdx: number, localPreviewUrl: string, targetSessionId?: string) => {
+    async (
+      blob: Blob,
+      sectorIdx: number,
+      _localPreviewUrl: string,
+      targetSessionId?: string
+    ): Promise<{ ok: boolean; message?: string }> => {
       try {
         let sid = targetSessionId || sessionIdRef.current;
         if (!sid) {
@@ -179,19 +200,30 @@ export const RealtimeRoomScannerModal: React.FC<RealtimeRoomScannerModalProps> =
 
         const json = await res.json();
         if (!res.ok || !json.success) {
-          console.warn('[Sector Frame Upload Warn]:', json.message);
+          const errMsg =
+            json.message ||
+            'Góc ảnh bị lệch hoặc không khớp vùng giao thoa với góc trước. Vui lòng xoay lại sao cho trùng 25–40% với góc vừa chụp.';
+          console.warn('[Sector Frame Rejected]:', errMsg);
+          showVerifyWarning(errMsg);
+          return { ok: false, message: errMsg };
         }
-      } catch (err) {
+
+        setFrameVerifyWarning(null);
+        return { ok: true };
+      } catch (err: any) {
         console.warn('[Sector Frame Upload Error]:', err);
+        const errMsg = err?.message || 'Không thể kiểm tra góc ảnh với máy chủ.';
+        showVerifyWarning(errMsg);
+        return { ok: false, message: errMsg };
       }
     },
-    [ensureServerSession]
+    [ensureServerSession, showVerifyWarning]
   );
 
   // Chụp một khung hình chính xác cho góc chỉ định
   const captureSector = useCallback(
     (targetSectorIdx: number) => {
-      if (!videoRef.current || !isCameraReady) return;
+      if (!videoRef.current || !isCameraReady || verifyingSectorId !== null) return;
       const video = videoRef.current;
       if (video.videoWidth === 0 || video.videoHeight === 0) return;
 
@@ -216,43 +248,53 @@ export const RealtimeRoomScannerModal: React.FC<RealtimeRoomScannerModalProps> =
       } catch (_) {}
 
       canvas.toBlob(
-        (blob) => {
+        async (blob) => {
           if (!blob) return;
           const localUrl = URL.createObjectURL(blob);
-
-          setSectors((prev) => {
-            const updated = prev.map((s) =>
-              s.id === targetSectorIdx
-                ? {
-                    ...s,
-                    isCaptured: true,
-                    thumbnailUrl: localUrl,
-                    blob
-                  }
-                : s
-            );
-
-            // Tìm góc còn thiếu tiếp theo
-            const nextMissing = updated.find((s) => !s.isCaptured && s.id !== targetSectorIdx);
-            if (nextMissing) {
-              setSelectedSectorId(nextMissing.id);
+          setVerifyingSectorId(targetSectorIdx);
+          try {
+            const result = await uploadSectorFrame(blob, targetSectorIdx, localUrl);
+            if (!result.ok) {
+              URL.revokeObjectURL(localUrl);
+              lastRejectedAtRef.current = Date.now();
+              steadyTimeRef.current = 0;
+              setStabilityProgress(0);
+              return;
             }
 
-            return updated;
-          });
+            setSectors((prev) => {
+              const updated = prev.map((s) =>
+                s.id === targetSectorIdx
+                  ? {
+                      ...s,
+                      isCaptured: true,
+                      thumbnailUrl: localUrl,
+                      blob
+                    }
+                  : s
+              );
 
-          lastCapturedHeadingRef.current = currentHeading;
-          steadyTimeRef.current = 0;
-          setStabilityProgress(0);
+              // Tìm góc còn thiếu tiếp theo
+              const nextMissing = updated.find((s) => !s.isCaptured && s.id !== targetSectorIdx);
+              if (nextMissing) {
+                setSelectedSectorId(nextMissing.id);
+              }
 
-          // Upload lên server
-          uploadSectorFrame(blob, targetSectorIdx, localUrl);
+              return updated;
+            });
+
+            lastCapturedHeadingRef.current = currentHeading;
+            steadyTimeRef.current = 0;
+            setStabilityProgress(0);
+          } finally {
+            setVerifyingSectorId(null);
+          }
         },
         'image/jpeg',
         0.92
       );
     },
-    [isCameraReady, currentHeading, uploadSectorFrame]
+    [isCameraReady, verifyingSectorId, currentHeading, uploadSectorFrame]
   );
 
   // Xử lý sự kiện con quay hồi chuyển trên điện thoại
@@ -526,6 +568,11 @@ export const RealtimeRoomScannerModal: React.FC<RealtimeRoomScannerModalProps> =
         return;
       }
 
+      if (verifyingSectorId !== null || Date.now() - lastRejectedAtRef.current < 1500) {
+        steadyTimeRef.current = 0;
+        return;
+      }
+
       let diff = Math.abs(currentHeading - currentSector.targetAngle);
       if (diff > 180) diff = 360 - diff;
       const maxTolerance = (360 / totalSectors) * 0.32;
@@ -560,7 +607,7 @@ export const RealtimeRoomScannerModal: React.FC<RealtimeRoomScannerModalProps> =
         stabilityCheckIntervalRef.current = null;
       }
     };
-  }, [isCameraReady, isProcessingStitch, hasGyro, isAutoDetecting, currentHeading, aimingSectorId, sectors, totalSectors, captureSector]);
+  }, [isCameraReady, isProcessingStitch, hasGyro, isAutoDetecting, currentHeading, aimingSectorId, sectors, totalSectors, captureSector, verifyingSectorId]);
 
   // Đặt lại hướng ban đầu (0 độ)
   const handleCalibrateHeading = () => {
@@ -598,19 +645,30 @@ export const RealtimeRoomScannerModal: React.FC<RealtimeRoomScannerModalProps> =
     setCameraError(null);
     setIsInsecureHttp(false);
 
+    const capturedIds = new Set(sectors.filter((s) => s.isCaptured).map((s) => s.id));
+
     for (let i = 0; i < files.length; i++) {
       const file = files[i];
       const localUrl = URL.createObjectURL(file);
 
       let targetSecIdx = selectedSectorId;
       if (files.length > 1) {
-        const targetSec = sectors[targetSecIdx];
-        if (targetSec.isCaptured) {
-          const nextMissing = sectors.find((s) => !s.isCaptured);
+        if (capturedIds.has(targetSecIdx)) {
+          const nextMissing = sectors.find((s) => !capturedIds.has(s.id));
           if (nextMissing) targetSecIdx = nextMissing.id;
         }
       }
 
+      setVerifyingSectorId(targetSecIdx);
+      const result = await uploadSectorFrame(file, targetSecIdx, localUrl, sid);
+      setVerifyingSectorId(null);
+
+      if (!result.ok) {
+        URL.revokeObjectURL(localUrl);
+        break;
+      }
+
+      capturedIds.add(targetSecIdx);
       setSectors((prev) =>
         prev.map((s) =>
           s.id === targetSecIdx
@@ -624,8 +682,7 @@ export const RealtimeRoomScannerModal: React.FC<RealtimeRoomScannerModalProps> =
         )
       );
 
-      await uploadSectorFrame(file, targetSecIdx, localUrl, sid);
-      const nextMissing = sectors.find((s) => !s.isCaptured && s.id !== targetSecIdx);
+      const nextMissing = sectors.find((s) => !capturedIds.has(s.id));
       if (nextMissing) {
         setSelectedSectorId(nextMissing.id);
       } else {
@@ -688,6 +745,7 @@ export const RealtimeRoomScannerModal: React.FC<RealtimeRoomScannerModalProps> =
             const fd = new FormData();
             fd.append('sessionId', sid);
             fd.append('sectorIndex', String(sec.id));
+            fd.append('skipOverlapCheck', 'true');
             fd.append('frame', sec.blob, `frame_sector_${sec.id}.jpg`);
 
             await fetch(`${API_BASE}/stitch/realtime/frame`, {
@@ -940,6 +998,52 @@ export const RealtimeRoomScannerModal: React.FC<RealtimeRoomScannerModalProps> =
               transition: 'opacity 0.12s ease-out'
             }}
           />
+        )}
+
+        {/* Cảnh báo lệch góc / không khớp overlap hoặc mờ ảnh */}
+        {frameVerifyWarning && (
+          <div
+            style={{
+              position: 'absolute',
+              top: 64,
+              left: 12,
+              right: 12,
+              zIndex: 25,
+              background: 'rgba(140, 45, 25, 0.94)',
+              border: '1px solid #D4A86A',
+              borderRadius: 8,
+              padding: '10px 12px',
+              display: 'flex',
+              alignItems: 'flex-start',
+              justifyContent: 'space-between',
+              gap: 10,
+              boxShadow: '0 6px 20px rgba(0,0,0,0.45)'
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
+              <AlertCircle size={18} style={{ color: '#FDE68A', flexShrink: 0, marginTop: 1 }} />
+              <div style={{ fontSize: '12px', color: '#FFF7ED', lineHeight: 1.45, fontWeight: 500 }}>
+                {frameVerifyWarning}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setFrameVerifyWarning(null)}
+              style={{
+                background: 'transparent',
+                border: 'none',
+                color: '#FDE68A',
+                cursor: 'pointer',
+                fontSize: '14px',
+                fontWeight: 700,
+                padding: '0 4px',
+                lineHeight: 1
+              }}
+              aria-label="Đóng cảnh báo"
+            >
+              ×
+            </button>
+          </div>
         )}
 
         {/* HUD THANH ĐIỀU HƯỚNG DUY NHẤT Ở TRÊN CÙNG (KHÔNG RƠI RỚT NHIỀU HỘP) */}

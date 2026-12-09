@@ -1767,6 +1767,7 @@ stitchRouter.post('/realtime/frame', uploadSingleFrame, async (req: Request, res
     const sectorIndex = req.body.sectorIndex !== undefined && req.body.sectorIndex !== ''
       ? parseInt(String(req.body.sectorIndex), 10)
       : undefined;
+    const skipOverlapCheck = String(req.body?.skipOverlapCheck || '').toLowerCase() === 'true';
 
     let inputData: Buffer | string | null = null;
     let ext = '.jpg';
@@ -1782,15 +1783,73 @@ stitchRouter.post('/realtime/frame', uploadSingleFrame, async (req: Request, res
       return res.status(400).json({ success: false, message: 'Không tìm thấy dữ liệu ảnh frame.' });
     }
 
-    const frame = await addFrameToSession(sessionId, inputData, ext, sectorIndex);
-    const session = getStreamSession(sessionId);
+    let tempVerifyPath: string | null = null;
+    try {
+      if (!skipOverlapCheck) {
+        let currVerifyPath: string | null = null;
+        if (req.file) {
+          currVerifyPath = req.file.path;
+        } else if (typeof inputData === 'string' && inputData.startsWith('data:image/')) {
+          if (!fs.existsSync(TEMP_DIR)) fs.mkdirSync(TEMP_DIR, { recursive: true });
+          tempVerifyPath = path.join(TEMP_DIR, `verify_rt_${Date.now()}_${Math.random().toString(36).slice(2, 7)}${ext}`);
+          const base64Data = inputData.replace(/^data:image\/\w+;base64,/, '');
+          fs.writeFileSync(tempVerifyPath, Buffer.from(base64Data, 'base64'));
+          currVerifyPath = tempVerifyPath;
+        }
 
-    return res.json({
-      success: true,
-      frame,
-      totalFrames: session?.frames.length || 0,
-      message: `Đã lưu tạm góc ảnh #${frame.index} theo phiên & đưa vào hàng đợi RabbitMQ.`
-    });
+        if (currVerifyPath) {
+          const existingSession = getStreamSession(sessionId);
+          const otherFrames = (existingSession?.frames || []).filter(
+            (f) => f.sectorIndex !== sectorIndex && f.localPath && fs.existsSync(f.localPath)
+          );
+
+          let prevVerifyPath: string | undefined;
+          if (otherFrames.length > 0) {
+            if (sectorIndex !== undefined) {
+              const adjacentFrame =
+                otherFrames.find((f) => f.sectorIndex === sectorIndex - 1) ||
+                otherFrames.find((f) => f.sectorIndex === sectorIndex + 1) ||
+                otherFrames[otherFrames.length - 1];
+              prevVerifyPath = adjacentFrame?.localPath;
+            } else {
+              prevVerifyPath = otherFrames[otherFrames.length - 1]?.localPath;
+            }
+          }
+
+          try {
+            const evaluation = await runFrameVerification(currVerifyPath, prevVerifyPath);
+            const overlapPassed = evaluation?.checks?.overlap?.passed !== false;
+            if (evaluation && (evaluation.passed === false || !overlapPassed)) {
+              return res.status(400).json({
+                success: false,
+                code: 'FRAME_OVERLAP_OR_QUALITY_FAILED',
+                message: evaluation.feedback || 'Góc ảnh bị lệch hoặc không khớp vùng giao thoa với góc trước.',
+                evaluation
+              });
+            }
+          } catch (verifyErr: any) {
+            console.warn('[Realtime Frame Verify Fallback]:', verifyErr?.message || verifyErr);
+          }
+        }
+      }
+
+      const frame = await addFrameToSession(sessionId, inputData, ext, sectorIndex);
+      const session = getStreamSession(sessionId);
+
+      return res.json({
+        success: true,
+        frame,
+        totalFrames: session?.frames.length || 0,
+        message: `Đã lưu tạm góc ảnh #${frame.index} theo phiên & đưa vào hàng đợi RabbitMQ.`
+      });
+    } finally {
+      if (tempVerifyPath && fs.existsSync(tempVerifyPath)) {
+        try { fs.unlinkSync(tempVerifyPath); } catch (_) {}
+      }
+      if (req.file?.path && fs.existsSync(req.file.path)) {
+        try { fs.unlinkSync(req.file.path); } catch (_) {}
+      }
+    }
   } catch (err: any) {
     return res.status(500).json({ success: false, message: err.message });
   }
