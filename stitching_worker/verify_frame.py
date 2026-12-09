@@ -132,9 +132,11 @@ def verify_frame(curr_path: str, prev_path: str = None, live_mode: bool = False)
                     pts_p = np.float32([kps_p[m.queryIdx].pt for m in good]).reshape(-1, 1, 2)
                     pts_c = np.float32([kps[m.trainIdx].pt for m in good]).reshape(-1, 1, 2)
                     if live_mode:
-                        # 3D camera rotation induces perspective homography; do NOT compute 2D roll from H
-                        H, mask = cv2.findHomography(pts_p, pts_c, cv2.RANSAC, 8.0)
-                        if H is not None and mask is not None:
+                        # Affine 2D (6 DOF) tolerates 3D pan foreshortening without false projective flips
+                        M, mask = cv2.estimateAffine2D(
+                            pts_p, pts_c, method=cv2.RANSAC, ransacReprojThreshold=8.0
+                        )
+                        if M is not None and mask is not None:
                             inliers = int(mask.ravel().sum())
                         else:
                             inliers = 0
