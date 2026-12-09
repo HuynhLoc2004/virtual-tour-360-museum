@@ -68,6 +68,7 @@ export const AdminLogsPage: React.FC = () => {
 
   // Chống đóng nhầm modal khi vuốt chuột hoặc scroll trượt ra ngoài
   const inspectorBackdropRef = React.useRef(false);
+  const recentSseIdsRef = React.useRef<Set<string>>(new Set());
 
   // Debounce tìm kiếm từ khóa (350ms) để không bị giật lag khi gõ
   useEffect(() => {
@@ -154,11 +155,20 @@ export const AdminLogsPage: React.FC = () => {
     const handleNewLog = (e: any) => {
       const newLog = e.detail;
       if (!newLog || !newLog._id) return;
+      const logId = String(newLog._id);
+      if (recentSseIdsRef.current.has(logId)) return;
+      recentSseIdsRef.current.add(logId);
+      if (recentSseIdsRef.current.size > 300) recentSseIdsRef.current.clear();
 
       // Kiểm tra bộ lọc người dùng đang chọn
       if (selectedLevel !== 'all' && newLog.level !== selectedLevel) return;
       if (selectedModule !== 'all' && newLog.module !== selectedModule) return;
       if (hasErrorOnly && newLog.level !== 'ERROR') return;
+      if (searchTerm) {
+        const q = searchTerm.toLowerCase();
+        const hay = `${newLog.message || ''} ${newLog.action || ''} ${newLog.path || ''} ${newLog.username || ''} ${newLog.ipAddress || ''}`.toLowerCase();
+        if (!hay.includes(q)) return;
+      }
 
       if (page === 1) {
         setLogs((prev) => {
@@ -198,7 +208,7 @@ export const AdminLogsPage: React.FC = () => {
       }
       clearInterval(pollInterval);
     };
-  }, [isLiveStreaming, page, limit, selectedLevel, selectedModule, hasErrorOnly, fetchStats, fetchLogs]);
+  }, [isLiveStreaming, page, limit, selectedLevel, selectedModule, searchTerm, hasErrorOnly, fetchStats, fetchLogs]);
 
   // Sao chép nội dung JSON
   const handleCopyJson = (data: any) => {

@@ -1,8 +1,11 @@
 import { Request } from 'express';
+import jwt from 'jsonwebtoken';
 import { SystemLogModel, LogLevel, LogModule } from '../models/SystemLog.js';
 import { AuditLogModel } from '../models/AuditLog.js';
 import { broadcastRealtimeEvent } from './realtimeSync.js';
 import { pgPool } from '../db/postgres.js';
+
+const JWT_SECRET = process.env.JWT_SECRET || 'museum_hcmc_secret_heritage_jwt_2026';
 
 export interface LogContextOptions {
   req?: Request;
@@ -74,7 +77,15 @@ export function sanitizeData(data: any, depth = 0): any {
 function extractActorFromReq(req?: Request) {
   if (!req) return { userId: 'system', username: 'Hệ thống', role: 'system', ipAddress: '127.0.0.1', userAgent: '', method: '', path: '' };
 
-  const user = (req as any).user;
+  let user = (req as any).user;
+  if (!user) {
+    const authHeader = req.headers?.authorization;
+    if (authHeader && authHeader.startsWith('Bearer ')) {
+      try {
+        user = jwt.verify(authHeader.slice(7).trim(), JWT_SECRET) as any;
+      } catch {}
+    }
+  }
   const ipAddress =
     (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() ||
     req.socket?.remoteAddress ||
@@ -88,7 +99,7 @@ function extractActorFromReq(req?: Request) {
 
   return {
     userId: user?._id || user?.id || 'guest',
-    username: user?.name || user?.username || (user ? 'Người dùng xác thực' : 'Khách vãng lai'),
+    username: user?.name || user?.username || user?.email || (user ? 'Người dùng xác thực' : 'Khách vãng lai'),
     role: user?.role || 'guest',
     ipAddress,
     userAgent: (req.headers['user-agent'] || '').slice(0, 255),

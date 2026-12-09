@@ -1,4 +1,5 @@
 import { SystemLogModel, LogModule } from '../models/SystemLog.js';
+import { broadcastRealtimeEvent } from '../services/realtimeSync.js';
 
 export interface BenchmarkLogInput {
   module: LogModule;
@@ -32,7 +33,7 @@ export async function logBenchmark(input: BenchmarkLogInput): Promise<void> {
   );
 
   try {
-    await SystemLogModel.create({
+    const logDoc = await SystemLogModel.create({
       level: 'SUCCESS',
       module: input.module,
       action: input.action,
@@ -49,6 +50,7 @@ export async function logBenchmark(input: BenchmarkLogInput): Promise<void> {
       },
       tags: ['benchmark', input.module.toLowerCase()],
     });
+    broadcastRealtimeEvent('system_log_created', logDoc.toObject());
   } catch (err: any) {
     console.warn('[Benchmark Logger] Không thể ghi SystemLog:', err?.message || err);
   }

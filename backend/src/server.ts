@@ -229,51 +229,66 @@ app.get(/^\/uploads\/(.+)$/, async (req, res, next) => {
 // Middleware tự động ghi nhận mọi tác vụ quản trị & lỗi HTTP thời gian thực kèm durationMs vào SystemLog (NoSQL + PostgreSQL + SSE)
 app.use((req, res, next) => {
   const start = Date.now();
+  // Lưu đường dẫn gốc trước khi Express Router cắt bỏ tiền tố mount (ví dụ '/api/artifacts' -> '/')
+  const reqFullPath = (req.originalUrl || req.url || req.path || '').split('?')[0];
+
   res.on('finish', () => {
     if (res.locals.skipAutoSystemLog) return;
     const durationMs = Date.now() - start;
     const isMutation = ['POST', 'PUT', 'DELETE', 'PATCH'].includes(req.method);
     const isError = res.statusCode >= 400;
-    const isApiRoute = req.path.startsWith('/api/');
+    const isApiRoute = reqFullPath.startsWith('/api/');
 
     if (
       isApiRoute &&
       (isMutation || isError) &&
-      !req.path.startsWith('/api/system/logs') &&
-      !req.path.includes('/stream')
+      !reqFullPath.startsWith('/api/system/logs') &&
+      !reqFullPath.includes('/stream') &&
+      !reqFullPath.startsWith('/api/auth/verify-admin') &&
+      reqFullPath !== '/api/health'
     ) {
       let module: any = 'SYSTEM';
-      if (req.path.startsWith('/api/rooms') || req.path.startsWith('/api/topics')) module = 'ROOMS';
-      else if (req.path.startsWith('/api/artifacts') || req.path.startsWith('/api/splat')) module = 'ARTIFACTS';
-      else if (req.path.startsWith('/api/stitch')) module = 'STITCHING';
-      else if (req.path.startsWith('/api/floor-plan')) module = 'FLOOR_PLAN';
-      else if (
-        req.path.startsWith('/api/tickets') ||
-        req.path.startsWith('/api/admin/tickets') ||
-        req.path.startsWith('/api/admin/ticket-settings')
+      if (reqFullPath.startsWith('/api/rooms') || reqFullPath.startsWith('/api/topics')) {
+        module = 'ROOMS';
+      } else if (reqFullPath.startsWith('/api/artifacts') || reqFullPath.startsWith('/api/splat')) {
+        module = 'ARTIFACTS';
+      } else if (reqFullPath.startsWith('/api/stitch')) {
+        module = 'STITCHING';
+      } else if (reqFullPath.startsWith('/api/floor-plan')) {
+        module = 'FLOOR_PLAN';
+      } else if (
+        reqFullPath.startsWith('/api/tickets') ||
+        reqFullPath.startsWith('/api/admin/tickets') ||
+        reqFullPath.startsWith('/api/admin/ticket-settings')
       ) {
         module = 'TICKETS';
       } else if (
-        req.path.startsWith('/api/auth') ||
-        req.path.startsWith('/api/users') ||
-        req.path.startsWith('/api/profile')
+        reqFullPath.startsWith('/api/auth') ||
+        reqFullPath.startsWith('/api/users') ||
+        reqFullPath.startsWith('/api/profile')
       ) {
         module = 'AUTH';
-      } else if (req.path.startsWith('/api/languages') || req.path.startsWith('/api/ai')) {
+      } else if (reqFullPath.startsWith('/api/languages') || reqFullPath.startsWith('/api/ai')) {
         module = 'AI_VOICE';
+      } else if (
+        reqFullPath.startsWith('/api/system/branding') ||
+        reqFullPath.startsWith('/api/system/home-showcase') ||
+        reqFullPath.startsWith('/api/upload/branding')
+      ) {
+        module = 'SHOWCASE';
       }
 
       const level = res.statusCode >= 500 ? 'ERROR' : res.statusCode >= 400 ? 'WARN' : 'SUCCESS';
-      const seg = (req.path.split('/')[2] || 'REQUEST').toUpperCase().replace(/-/g, '_');
+      const seg = (reqFullPath.split('/')[2] || 'REQUEST').toUpperCase().replace(/-/g, '_');
       const action = `${req.method}_${seg}`;
-      const message = `${req.method} ${req.originalUrl} -> ${res.statusCode} (${durationMs}ms)`;
+      const message = `${req.method} ${req.originalUrl || reqFullPath} -> ${res.statusCode} (${durationMs}ms)`;
 
       systemLogger
         .log(level, module, action, message, {
           req,
           statusCode: res.statusCode,
           durationMs,
-          resource: req.path
+          resource: reqFullPath
         })
         .catch(() => {});
     }
