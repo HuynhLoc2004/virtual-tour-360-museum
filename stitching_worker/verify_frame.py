@@ -153,7 +153,7 @@ def verify_frame(curr_path: str, prev_path: str = None, live_mode: bool = False)
                 else:
                     inliers = len(good)
 
-            min_inliers = 5 if live_mode else 10
+            min_inliers = 8 if live_mode else 10
             if inliers < min_inliers:
                 overlap_ok = False
                 overlap_label = f"Lệch góc / không khớp ảnh trước ({inliers} điểm)"
