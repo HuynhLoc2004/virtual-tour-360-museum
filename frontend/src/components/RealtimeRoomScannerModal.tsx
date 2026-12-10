@@ -75,6 +75,7 @@ export const RealtimeRoomScannerModal: React.FC<RealtimeRoomScannerModalProps> =
   // Tham chiếu con quay hồi chuyển & căn góc thực tế
   const initialHeadingRef = useRef<number | null>(null);
   const latestRawHeadingRef = useRef<number | null>(null);
+  const currentHeadingRef = useRef<number>(0);
   const capturedCountRef = useRef<number>(0);
   const lastHeadingRef = useRef<number>(0);
   const lastCapturedHeadingRef = useRef<number>(-999);
@@ -318,10 +319,12 @@ export const RealtimeRoomScannerModal: React.FC<RealtimeRoomScannerModalProps> =
       latestRawHeadingRef.current = rawHeading;
       if (capturedCountRef.current === 0 || initialHeadingRef.current === null) {
         initialHeadingRef.current = rawHeading;
+        currentHeadingRef.current = 0;
         setCurrentHeading(0);
         return;
       }
       const rel = (rawHeading - initialHeadingRef.current + 360) % 360;
+      currentHeadingRef.current = rel;
       setCurrentHeading(rel);
     }
   }, []);
@@ -545,9 +548,16 @@ export const RealtimeRoomScannerModal: React.FC<RealtimeRoomScannerModalProps> =
     };
   }, [isOpen, initSessionAndCamera, stopCamera, handleOrientation]);
 
-  // Kiểm tra độ ổn định & Tự động chụp
+  const sectorsRef = useRef<RoomSector[]>(sectors);
+  sectorsRef.current = sectors;
+  const verifyingSectorIdRef = useRef<number | null>(verifyingSectorId);
+  verifyingSectorIdRef.current = verifyingSectorId;
+  const captureSectorRef = useRef(captureSector);
+  captureSectorRef.current = captureSector;
+
+  // Kiểm tra độ ổn định & Tự động chụp (dùng ref để tránh 60Hz Android gyro reset interval)
   useEffect(() => {
-    if (!isCameraReady || isProcessingStitch || !hasGyro) {
+    if (!isCameraReady || isProcessingStitch || !hasGyro || !isAutoDetecting) {
       setStabilityProgress(0);
       return;
     }
@@ -557,41 +567,42 @@ export const RealtimeRoomScannerModal: React.FC<RealtimeRoomScannerModalProps> =
     }
 
     stabilityCheckIntervalRef.current = setInterval(() => {
-      if (!isAutoDetecting) {
-        setStabilityProgress(0);
-        return;
-      }
+      const heading = currentHeadingRef.current;
+      const curSectors = sectorsRef.current;
+      const step = 360 / totalSectors;
+      const targetIdx = Math.round(heading / step) % totalSectors;
+      const currentSector = curSectors[targetIdx];
 
-      const currentSector = sectors[aimingSectorId];
       if (!currentSector || currentSector.isCaptured) {
         setStabilityProgress(0);
         steadyTimeRef.current = 0;
         return;
       }
 
-      let headingMoved = Math.abs(currentHeading - lastCapturedHeadingRef.current);
+      let headingMoved = Math.abs(heading - lastCapturedHeadingRef.current);
       if (headingMoved > 180) headingMoved = 360 - headingMoved;
-      const minStepThreshold = (360 / totalSectors) * 0.45;
+      const minStepThreshold = step * 0.45;
       if (lastCapturedHeadingRef.current !== -999 && headingMoved < minStepThreshold) {
         setStabilityProgress(0);
         steadyTimeRef.current = 0;
         return;
       }
 
-      if (verifyingSectorId !== null || Date.now() - lastRejectedAtRef.current < 1500) {
+      if (verifyingSectorIdRef.current !== null || Date.now() - lastRejectedAtRef.current < 1500) {
         steadyTimeRef.current = 0;
         return;
       }
 
-      let diff = Math.abs(currentHeading - currentSector.targetAngle);
+      let diff = Math.abs(heading - currentSector.targetAngle);
       if (diff > 180) diff = 360 - diff;
-      const maxTolerance = (360 / totalSectors) * 0.32;
+      const maxTolerance = step * 0.35;
 
       if (diff <= maxTolerance) {
-        const deltaHeading = Math.abs(currentHeading - lastHeadingRef.current);
-        lastHeadingRef.current = currentHeading;
+        let deltaHeading = Math.abs(heading - lastHeadingRef.current);
+        if (deltaHeading > 180) deltaHeading = 360 - deltaHeading;
+        lastHeadingRef.current = heading;
 
-        if (deltaHeading < 2.2) {
+        if (deltaHeading < 3.0) {
           steadyTimeRef.current += 150;
           const progress = Math.min(100, Math.round((steadyTimeRef.current / 800) * 100));
           setStabilityProgress(progress);
@@ -599,7 +610,7 @@ export const RealtimeRoomScannerModal: React.FC<RealtimeRoomScannerModalProps> =
           if (steadyTimeRef.current >= 800) {
             steadyTimeRef.current = 0;
             setStabilityProgress(0);
-            captureSector(currentSector.id);
+            captureSectorRef.current(currentSector.id);
           }
         } else {
           steadyTimeRef.current = Math.max(0, steadyTimeRef.current - 120);
@@ -617,11 +628,13 @@ export const RealtimeRoomScannerModal: React.FC<RealtimeRoomScannerModalProps> =
         stabilityCheckIntervalRef.current = null;
       }
     };
-  }, [isCameraReady, isProcessingStitch, hasGyro, isAutoDetecting, currentHeading, aimingSectorId, sectors, totalSectors, captureSector, verifyingSectorId]);
+  }, [isCameraReady, isProcessingStitch, hasGyro, isAutoDetecting, totalSectors]);
 
   // Đặt lại hướng ban đầu (0 độ)
   const handleCalibrateHeading = () => {
     initialHeadingRef.current = null;
+    currentHeadingRef.current = 0;
+    setCurrentHeading(0);
     try {
       if ('vibrate' in navigator) navigator.vibrate(25);
     } catch (_) {}
