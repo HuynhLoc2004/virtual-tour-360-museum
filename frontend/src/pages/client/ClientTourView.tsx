@@ -127,11 +127,12 @@ export const ClientTourView: React.FC<ClientTourViewProps> = ({
       const artRoomCode = String(art.roomCode || '').trim().toLowerCase();
       const artPeriod = String(art.period || '').trim().toLowerCase();
 
-      // 1. Nếu hiện vật ĐÃ gắn rõ phòng (roomId hoặc roomCode), CHỈ hiển thị đúng phòng đó
-      if (artRoomId || artRoomCode) {
-        if (artRoomId && (artRoomId === curId || (currentRoom as any)._id === artRoomId)) return true;
-        if (artRoomCode && curCode && artRoomCode === curCode) return true;
-        return false;
+      // 1. Nếu hiện vật ĐÃ gắn rõ roomId (khóa duy nhất), CHỈ khớp theo roomId (tránh trùng roomCode giữa 2 phòng)
+      if (artRoomId) {
+        return artRoomId === curId || (currentRoom as any)._id === artRoomId;
+      }
+      if (artRoomCode) {
+        return Boolean(curCode && artRoomCode === curCode);
       }
 
       // 2. Chỉ fallback khi hiện vật chưa gắn phòng cụ thể: khớp hotspot artifactId hoặc niên đại chính xác
