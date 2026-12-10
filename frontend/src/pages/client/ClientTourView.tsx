@@ -126,32 +126,37 @@ export const ClientTourView: React.FC<ClientTourViewProps> = ({
       const artRoomId = String(art.roomId || '').trim();
       const artRoomCode = String(art.roomCode || '').trim().toLowerCase();
       const artPeriod = String(art.period || '').trim().toLowerCase();
-      const artName = String(art.name || '').trim().toLowerCase();
 
-      // 1. Khớp trực tiếp theo ID phòng hoặc Mã phòng (quan hệ CSDL 100%)
-      if (artRoomId && (artRoomId === curId || (currentRoom as any)._id === artRoomId)) return true;
-      if (artRoomCode && curCode && artRoomCode === curCode) return true;
+      // 1. Nếu hiện vật ĐÃ gắn rõ phòng (roomId hoặc roomCode), CHỈ hiển thị đúng phòng đó
+      if (artRoomId || artRoomCode) {
+        if (artRoomId && (artRoomId === curId || (currentRoom as any)._id === artRoomId)) return true;
+        if (artRoomCode && curCode && artRoomCode === curCode) return true;
+        return false;
+      }
 
-      // 2. Khớp theo Triều đại / Niên đại (Ví dụ: "Thời Lý", "Thời Trần", "Óc Eo"...)
+      // 2. Chỉ fallback khi hiện vật chưa gắn phòng cụ thể: khớp hotspot artifactId hoặc niên đại chính xác
+      if (
+        currentRoom.hotspots &&
+        currentRoom.hotspots.some(
+          (h: any) => h.artifactId && (h.artifactId === art.id || h.artifactId === art.code)
+        )
+      ) {
+        return true;
+      }
+
       if (curPeriod && artPeriod) {
         const cleanCurPeriod = curPeriod.replace(/thời\s*/i, '').trim();
         const cleanArtPeriod = artPeriod.replace(/thời\s*/i, '').trim();
-        if (cleanCurPeriod && cleanArtPeriod && (cleanCurPeriod.includes(cleanArtPeriod) || cleanArtPeriod.includes(cleanCurPeriod))) {
+        if (cleanCurPeriod && cleanArtPeriod && cleanCurPeriod === cleanArtPeriod) {
           return true;
         }
       }
 
-      // 3. Khớp nếu Tên gian phòng chứa tên triều đại/thời kỳ của hiện vật (Ví dụ "Gian phòng Thời Lý" chứa "Thời Lý" hoặc "Lý")
-      if (artPeriod) {
+      if (artPeriod && curName) {
         const cleanArtPeriod = artPeriod.replace(/thời\s*/i, '').trim();
-        if (cleanArtPeriod && curName.includes(cleanArtPeriod)) {
+        if (cleanArtPeriod && curName === cleanArtPeriod) {
           return true;
         }
-      }
-
-      // 4. Khớp nếu Hotspot trong gian phòng liên kết tới hiện vật này
-      if (currentRoom.hotspots && currentRoom.hotspots.some((h: any) => h.artifactId === art.id || (h.title && h.title.toLowerCase().includes(artName)))) {
-        return true;
       }
 
       return false;
