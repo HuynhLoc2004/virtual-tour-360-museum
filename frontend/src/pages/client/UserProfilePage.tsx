@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   ArrowLeft,
   X,
@@ -90,8 +90,16 @@ export const UserProfilePage: React.FC<UserProfilePageProps> = ({
     }
   };
 
+  const handledPaymentRedirectRef = useRef<string | null>(null);
+
   useEffect(() => {
-    loadData();
+    const queryParams = new URLSearchParams(window.location.search);
+    const hasPaySuccessCode =
+      (queryParams.get('payment') === 'success' || queryParams.get('status') === 'PAID') &&
+      Boolean(queryParams.get('orderCode'));
+    if (!hasPaySuccessCode) {
+      loadData();
+    }
   }, [isAuthenticated]);
 
   // Lắng nghe callback redirect từ cổng thanh toán PayOS
@@ -104,6 +112,10 @@ export const UserProfilePage: React.FC<UserProfilePageProps> = ({
       const cancel = queryParams.get('cancel');
 
       if (payment === 'success' || status === 'PAID') {
+        const dedupeKey = `${payment || status}_${orderCode || 'none'}`;
+        if (handledPaymentRedirectRef.current === dedupeKey) return;
+        handledPaymentRedirectRef.current = dedupeKey;
+
         setActiveTab('tickets');
         window.history.replaceState({}, document.title, window.location.pathname);
 

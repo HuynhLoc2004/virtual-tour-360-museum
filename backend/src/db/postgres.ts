@@ -432,9 +432,10 @@ export async function initPostgresTables(): Promise<boolean> {
         );
         CREATE INDEX IF NOT EXISTS idx_order_items_order_id ON order_items(order_id);
 
-        -- Bổ sung order_id vào bảng museum_tickets
+        -- Bổ sung order_id vào bảng museum_tickets & cờ gửi mail duy nhất cho orders
         ALTER TABLE museum_tickets ADD COLUMN IF NOT EXISTS order_id VARCHAR(64);
         CREATE INDEX IF NOT EXISTS idx_tickets_order_id ON museum_tickets(order_id);
+        ALTER TABLE orders ADD COLUMN IF NOT EXISTS confirmation_mail_sent_at TIMESTAMP WITH TIME ZONE;
 
         -- Nâng cấp Schema: Đảm bảo toàn bộ các bảng quan hệ đều có trường 'mongo_id' kèm Index
         ALTER TABLE users ADD COLUMN IF NOT EXISTS mongo_id VARCHAR(64);

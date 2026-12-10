@@ -105,6 +105,7 @@ export const ClientTicketBookingPage: React.FC<ClientTicketBookingPageProps> = (
 
   // Checkout & PayOS Modal State
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const isSubmittingRef = useRef<boolean>(false);
   const [activePaymentModal, setActivePaymentModal] = useState<any | null>(null);
   const [paymentTimeRemaining, setPaymentTimeRemaining] = useState<number>(900); // 15 phút
   const [paymentSuccess, setPaymentSuccess] = useState<boolean>(false);
@@ -223,6 +224,8 @@ export const ClientTicketBookingPage: React.FC<ClientTicketBookingPageProps> = (
 
   // Hàm thực thi gửi đơn hàng checkout lên Backend
   const executeCheckout = async (name: string, email: string, phone: string) => {
+    if (isSubmittingRef.current) return;
+
     const items = Object.entries(ticketQuantities)
       .filter(([_, qty]) => qty > 0)
       .map(([ticketTypeCode, quantity]) => ({
@@ -246,7 +249,9 @@ export const ClientTicketBookingPage: React.FC<ClientTicketBookingPageProps> = (
       return;
     }
 
+    let redirecting = false;
     try {
+      isSubmittingRef.current = true;
       setIsSubmitting(true);
       const res = await api.checkoutTickets({
         customerName: name.trim(),
@@ -264,6 +269,7 @@ export const ClientTicketBookingPage: React.FC<ClientTicketBookingPageProps> = (
 
       // Nếu PayOS trả về checkoutUrl, lập tức chuyển hướng tới trang thanh toán PayOS
       if (res && res.checkoutUrl) {
+        redirecting = true;
         showToast('Đang chuyển hướng tới cổng thanh toán PayOS...', 'info');
         window.location.href = res.checkoutUrl;
         return;
@@ -277,7 +283,10 @@ export const ClientTicketBookingPage: React.FC<ClientTicketBookingPageProps> = (
     } catch (err: any) {
       showToast(err.message || 'Lỗi khởi tạo đơn hàng thanh toán', 'error');
     } finally {
-      setIsSubmitting(false);
+      if (!redirecting) {
+        isSubmittingRef.current = false;
+        setIsSubmitting(false);
+      }
     }
   };
 

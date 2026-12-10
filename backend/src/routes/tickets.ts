@@ -14,6 +14,18 @@ import { broadcastRealtimeEvent } from '../services/realtimeSync.js';
 
 export const ticketsRouter = Router();
 
+// Khóa đồng bộ trong bộ nhớ (Single-Flight) chống kích hoạt trùng 1 đơn hàng khi Webhook/Polling/Redirect chạy song song
+const inFlightOrderActivations = new Map<number, Promise<any>>();
+let hasEnsuredMailCol = false;
+
+async function ensureOrderMailSentColumn() {
+  if (hasEnsuredMailCol) return;
+  try {
+    await pgPool.query(`ALTER TABLE orders ADD COLUMN IF NOT EXISTS confirmation_mail_sent_at TIMESTAMP WITH TIME ZONE;`);
+    hasEnsuredMailCol = true;
+  } catch {}
+}
+
 // Hằng số Cache Redis
 const TICKETS_CATALOG_CACHE_KEY = 'cache:tickets:catalog';
 const TICKETS_CATALOG_TTL_SEC = 300; // 5 phút
@@ -350,6 +362,50 @@ ticketsRouter.post('/checkout', async (req: Request, res: Response) => {
       });
     }
 
+    // Chống click đúp / gửi trùng request POST /checkout trong vòng 5 giây cho cùng 1 giỏ vé
+    try {
+      const recentDupRes = await pgPool.query(
+        `SELECT o.id, o.order_code, o.total_amount, o.checkout_url, o.qr_code_data, o.expires_at,
+                COALESCE(json_agg(oi.*) FILTER (WHERE oi.id IS NOT NULL), '[]') as items
+         FROM orders o
+         LEFT JOIN order_items oi ON oi.order_id = o.id
+         WHERE o.user_id = $1
+           AND o.status = 'pending'
+           AND o.total_amount = $2
+           AND o.created_at >= NOW() - INTERVAL '5 seconds'
+         GROUP BY o.id
+         ORDER BY o.created_at DESC
+         LIMIT 1;`,
+        [userId, totalAmount]
+      );
+      if (recentDupRes.rows.length > 0) {
+        const dup = recentDupRes.rows[0];
+        const dupItems = Array.isArray(dup.items) ? dup.items : [];
+        const samePayload =
+          dupItems.length === verifiedItems.length &&
+          dupItems.every((di: any, idx: number) =>
+            di.ticket_type_code === verifiedItems[idx].ticketTypeCode &&
+            Number(di.quantity) === Number(verifiedItems[idx].quantity) &&
+            String(di.time_slot) === String(verifiedItems[idx].timeSlot)
+          );
+        if (samePayload && dup.checkout_url) {
+          return res.json({
+            success: true,
+            message: 'Khởi tạo đơn hàng và mã thanh toán PayOS thành công',
+            data: {
+              orderCode: Number(dup.order_code),
+              orderId: dup.id,
+              totalAmount: dup.total_amount,
+              checkoutUrl: dup.checkout_url,
+              qrCode: dup.qr_code_data,
+              expiresAt: new Date(dup.expires_at).toISOString(),
+              items: verifiedItems
+            }
+          });
+        }
+      }
+    } catch {}
+
     // 5. URL trả về sau khi người dùng thanh toán hoặc hủy trên PayOS
     const host = req.headers['x-forwarded-host'] || req.headers.host || '103.178.233.206';
     const proto = req.headers['x-forwarded-proto'] || req.protocol || 'http';
@@ -477,167 +533,311 @@ ticketsRouter.post('/checkout', async (req: Request, res: Response) => {
 });
 
 /**
- * Hàm cốt lõi: Xử lý kích hoạt đơn hàng thành công và sinh vé bảo tàng (Idempotent)
+ * Hàm cốt lõi: Xử lý kích hoạt đơn hàng thành công và sinh vé bảo tàng (Idempotent & Atomic)
  * Được dùng chung bởi: Webhook PayOS, Endpoint xác thực Client Redirect, và Auto-heal trên Profile/Admin
+ * Bảo vệ đa tầng chống tạo 2 vé / gửi 2 email khi nhiều luồng gọi song song cùng lúc:
+ *  1) Single-Flight Map trong bộ nhớ Node.js cho cùng orderCode
+ *  2) PostgreSQL Transaction + pg_advisory_xact_lock + FOR UPDATE khóa hàng đơn hàng
+ *  3) Deterministic Primary Key cho từng vé trong đơn (ON CONFLICT DO NOTHING)
+ *  4) Cờ nguyên tử confirmation_mail_sent_at trên orders đảm bảo gửi tối đa 1 email/đơn
  */
 export async function processOrderPaymentSuccess(orderCode: number, orderFromDb?: any) {
-  try {
-    // 1. Tìm đơn hàng
-    let order = orderFromDb;
-    if (!order || !order.id || !order.items) {
-      const orderRes = await pgPool.query(
-        `SELECT o.*, 
-                COALESCE(json_agg(oi.*) FILTER (WHERE oi.id IS NOT NULL), '[]') as items
-         FROM orders o
-         LEFT JOIN order_items oi ON oi.order_id = o.id
-         WHERE o.order_code = $1
-         GROUP BY o.id;`,
-        [orderCode]
-      );
-      if (orderRes.rows.length > 0) {
-        order = orderRes.rows[0];
-      }
-    }
+  const existingFlight = inFlightOrderActivations.get(orderCode);
+  if (existingFlight) {
+    return existingFlight;
+  }
 
-    // Fallback MongoDB nếu PostgreSQL chưa có
-    if (!order) {
-      const mongoOrder = await Order.findOne({ orderCode }).lean();
-      if (mongoOrder) {
-        order = {
-          id: (mongoOrder as any)._id?.toString() || `order_${orderCode}`,
-          order_code: orderCode,
-          customer_name: mongoOrder.customerName,
-          customer_email: mongoOrder.customerEmail,
-          customer_phone: mongoOrder.customerPhone,
-          total_amount: mongoOrder.totalAmount,
-          status: mongoOrder.status,
-          user_id: mongoOrder.userId,
-          items: mongoOrder.items?.map((it: any) => ({
-            ticket_type_code: it.ticketTypeCode,
-            ticket_title: it.ticketTitle,
-            quantity: it.quantity,
-            unit_price: it.unitPrice,
-            total_price: it.totalPrice,
-            visit_date: it.visitDate,
-            time_slot: it.timeSlot
-          })) || []
+  const runPromise = _executeOrderPaymentSuccess(orderCode, orderFromDb).finally(() => {
+    inFlightOrderActivations.delete(orderCode);
+  });
+
+  inFlightOrderActivations.set(orderCode, runPromise);
+  return runPromise;
+}
+
+async function _executeOrderPaymentSuccess(orderCode: number, orderFromDb?: any) {
+  let client: any = null;
+  try {
+    await ensureOrderMailSentColumn();
+
+    client = await pgPool.connect();
+    await client.query('BEGIN');
+    // Khóa advisory ở cấp transaction theo orderCode (chờ tuần tự nếu tiến trình khác đang kích hoạt cùng đơn)
+    await client.query('SELECT pg_advisory_xact_lock($1::bigint);', [orderCode]);
+
+    const orderRes = await client.query(
+      'SELECT * FROM orders WHERE order_code = $1 FOR UPDATE;',
+      [orderCode]
+    );
+
+    if (orderRes.rows.length > 0) {
+      const order = orderRes.rows[0];
+      const itemsRes = await client.query(
+        'SELECT * FROM order_items WHERE order_id = $1 ORDER BY id ASC;',
+        [order.id]
+      );
+      order.items = itemsRes.rows;
+
+      // Tự động liên kết user_id nếu lúc checkout chưa gắn user_id
+      if (!order.user_id && order.customer_email) {
+        const uRes = await client.query(
+          'SELECT id FROM users WHERE LOWER(email) = LOWER($1) LIMIT 1;',
+          [order.customer_email]
+        );
+        if (uRes.rows.length > 0) {
+          order.user_id = uRes.rows[0].id;
+        }
+      }
+
+      // Kiểm tra nghiêm ngặt bên trong khóa xem vé cho đơn hàng này đã tồn tại chưa
+      const existingTicketsRes = await client.query(
+        'SELECT * FROM museum_tickets WHERE order_id = $1 OR notes = $2;',
+        [order.id, `Đơn hàng #${orderCode}`]
+      );
+
+      const paidAt = order.paid_at ? new Date(order.paid_at) : new Date();
+      if (order.status !== 'paid' || order.user_id) {
+        await client.query(
+          `UPDATE orders
+           SET status = 'paid',
+               paid_at = COALESCE(paid_at, $1),
+               user_id = COALESCE(user_id, $2),
+               updated_at = CURRENT_TIMESTAMP
+           WHERE id = $3;`,
+          [paidAt, order.user_id || null, order.id]
+        );
+        order.status = 'paid';
+        order.paid_at = paidAt;
+      }
+
+      if (existingTicketsRes.rows.length > 0) {
+        await client.query('COMMIT');
+        await Order.updateOne({ orderCode }, { $set: { status: 'paid', paidAt } }).catch(() => {});
+        return {
+          order,
+          tickets: existingTicketsRes.rows,
+          alreadyCreated: true
         };
       }
+
+      // Sinh vé tham quan mới (Khóa nguyên tử theo ID xác định từng vé trong đơn)
+      const createdTickets: any[] = [];
+      const mongoMirrorPayloads: any[] = [];
+      const currentYear = new Date().getFullYear();
+
+      const orderItems = order.items || [];
+      for (let itemIdx = 0; itemIdx < orderItems.length; itemIdx++) {
+        const item = orderItems[itemIdx];
+        const qty = Math.max(1, Number(item.quantity) || 1);
+
+        for (let i = 0; i < qty; i++) {
+          const randomHex = crypto.randomBytes(3).toString('hex').toUpperCase();
+          const ticketCode = `BTLS-${currentYear}-${randomHex}`;
+          const ticketId = `tk_ord_${orderCode}_${itemIdx}_${i}`;
+
+          const qrPayload = JSON.stringify({
+            code: ticketCode,
+            museum: 'BTLS_TPHCM',
+            order: orderCode,
+            name: order.customer_name,
+            email: order.customer_email,
+            type: item.ticket_type_code,
+            date: item.visit_date,
+            slot: item.time_slot
+          });
+
+          let qrDataUrl = '';
+          try {
+            qrDataUrl = await QRCode.toDataURL(qrPayload, {
+              margin: 1,
+              width: 250,
+              color: { dark: '#000000', light: '#FFFFFF' }
+            });
+          } catch {
+            qrDataUrl = ticketCode;
+          }
+
+          const insRes = await client.query(
+            `INSERT INTO museum_tickets (
+              id, ticket_code, user_id, user_email, user_name, user_phone,
+              ticket_type, ticket_title, quantity, unit_price, total_amount,
+              visit_date, time_slot, status, payment_method, qr_code_data, order_id, notes
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+            ON CONFLICT (id) DO NOTHING
+            RETURNING id;`,
+            [
+              ticketId,
+              ticketCode,
+              order.user_id || null,
+              order.customer_email,
+              order.customer_name,
+              order.customer_phone,
+              item.ticket_type_code,
+              item.ticket_title,
+              1,
+              item.unit_price,
+              item.unit_price,
+              item.visit_date,
+              item.time_slot,
+              'paid',
+              'PayOS',
+              qrDataUrl,
+              order.id,
+              `Đơn hàng #${orderCode}`
+            ]
+          );
+
+          if (insRes.rows.length > 0) {
+            createdTickets.push({
+              id: ticketId,
+              ticketCode,
+              ticketTitle: item.ticket_title,
+              visitDate: item.visit_date,
+              timeSlot: item.time_slot,
+              totalAmount: item.unit_price,
+              status: 'paid',
+              qrCodeData: qrDataUrl
+            });
+
+            mongoMirrorPayloads.push({
+              ticketCode,
+              userId: order.user_id || 'guest',
+              userEmail: order.customer_email,
+              userName: order.customer_name,
+              userPhone: order.customer_phone,
+              ticketType: item.ticket_type_code,
+              ticketTitle: item.ticket_title,
+              quantity: 1,
+              unitPrice: item.unit_price,
+              totalAmount: item.unit_price,
+              visitDate: new Date(item.visit_date),
+              timeSlot: item.time_slot,
+              status: 'paid',
+              paymentMethod: 'PayOS',
+              qrCodeData: qrDataUrl,
+              orderId: order.id,
+              notes: `Đơn hàng #${orderCode}`
+            });
+          }
+        }
+      }
+
+      // Chiếm quyền gửi email duy nhất (chỉ đúng 1 lần cho toàn bộ vòng đời của đơn hàng)
+      let shouldSendMail = false;
+      if (createdTickets.length > 0) {
+        const mailClaimRes = await client.query(
+          `UPDATE orders
+           SET confirmation_mail_sent_at = CURRENT_TIMESTAMP
+           WHERE id = $1 AND confirmation_mail_sent_at IS NULL
+           RETURNING id;`,
+          [order.id]
+        );
+        shouldSendMail = mailClaimRes.rows.length > 0;
+      }
+
+      await client.query('COMMIT');
+
+      // Đồng bộ MongoDB Mirror sau khi commit PostgreSQL
+      await Order.updateOne({ orderCode }, { $set: { status: 'paid', paidAt } }).catch(() => {});
+      for (const payload of mongoMirrorPayloads) {
+        await Ticket.updateOne(
+          { ticketCode: payload.ticketCode },
+          { $setOnInsert: payload },
+          { upsert: true }
+        ).catch((err) => console.warn('[Ticket MongoDB Mirror Warning]:', err.message));
+      }
+
+      if (createdTickets.length > 0) {
+        console.log(`[processOrderPaymentSuccess] Đơn hàng #${orderCode} đã xác thực thành công, khởi tạo ${createdTickets.length} vé tham quan.`);
+      }
+
+      if (shouldSendMail) {
+        sendOrderConfirmationEmail(order, orderCode, createdTickets);
+      }
+
+      if (createdTickets.length > 0) {
+        try {
+          broadcastRealtimeEvent('order_paid', { orderCode, ticketsCount: createdTickets.length });
+          broadcastRealtimeEvent('tickets_updated', { action: 'create', orderCode });
+        } catch {}
+      }
+
+      return {
+        order,
+        tickets: createdTickets,
+        alreadyCreated: createdTickets.length === 0
+      };
     }
 
-    if (!order) {
+    await client.query('ROLLBACK');
+  } catch (pgTxErr: any) {
+    if (client) {
+      await client.query('ROLLBACK').catch(() => {});
+    }
+    console.warn(`[processOrderPaymentSuccess PG TX Warning (#${orderCode})]:`, pgTxErr.message);
+  } finally {
+    if (client) {
+      client.release();
+    }
+  }
+
+  // Fallback MongoDB (chỉ chạy khi PostgreSQL không có bản ghi đơn hàng hoặc đang mất kết nối)
+  try {
+    let order: any = orderFromDb;
+    const mongoOrder = await Order.findOne({ orderCode }).lean();
+    if (!mongoOrder && (!order || !order.id)) {
       console.warn(`[processOrderPaymentSuccess] Không tìm thấy đơn hàng mã ${orderCode}`);
       return null;
     }
 
-    // 2. Cập nhật đơn hàng thành paid
-    const paidAt = new Date();
-    if (order.status !== 'paid') {
-      await pgPool.query(
-        `UPDATE orders 
-         SET status = 'paid', paid_at = $1, updated_at = CURRENT_TIMESTAMP 
-         WHERE order_code = $2;`,
-        [paidAt, orderCode]
-      ).catch(() => {});
-
-      await Order.updateOne(
-        { orderCode },
-        { $set: { status: 'paid', paidAt } }
-      ).catch(() => {});
-
-      order.status = 'paid';
-      order.paid_at = paidAt;
-    }
-
-    // 3. Kiểm tra xem vé cho đơn hàng này đã được sinh chưa (Idempotency)
-    const existingTicketsRes = await pgPool.query(
-      'SELECT * FROM museum_tickets WHERE order_id = $1 OR notes LIKE $2;',
-      [order.id, `%#${orderCode}%`]
-    ).catch(() => ({ rows: [] }));
-
-    if (existingTicketsRes.rows.length > 0) {
-      return {
-        order,
-        tickets: existingTicketsRes.rows,
-        alreadyCreated: true
+    if (mongoOrder) {
+      order = {
+        id: (mongoOrder as any)._id?.toString() || `order_${orderCode}`,
+        order_code: orderCode,
+        customer_name: mongoOrder.customerName,
+        customer_email: mongoOrder.customerEmail,
+        customer_phone: mongoOrder.customerPhone,
+        total_amount: mongoOrder.totalAmount,
+        status: mongoOrder.status,
+        user_id: mongoOrder.userId,
+        items: mongoOrder.items?.map((it: any) => ({
+          ticket_type_code: it.ticketTypeCode,
+          ticket_title: it.ticketTitle,
+          quantity: it.quantity,
+          unit_price: it.unitPrice,
+          total_price: it.totalPrice,
+          visit_date: it.visitDate,
+          time_slot: it.timeSlot
+        })) || []
       };
     }
 
-    // Tự động liên kết user_id nếu lúc checkout chưa gắn user_id
-    if (!order.user_id && order.customer_email) {
-      try {
-        const uRes = await pgPool.query('SELECT id FROM users WHERE LOWER(email) = LOWER($1) LIMIT 1;', [order.customer_email]);
-        if (uRes.rows.length > 0) {
-          order.user_id = uRes.rows[0].id;
-          await pgPool.query('UPDATE orders SET user_id = $1 WHERE id = $2;', [order.user_id, order.id]).catch(() => {});
-        }
-      } catch {}
+    const existingMongoTickets = await Ticket.find({
+      $or: [{ orderId: order.id }, { notes: `Đơn hàng #${orderCode}` }]
+    }).lean();
+    if (existingMongoTickets.length > 0) {
+      return { order, tickets: existingMongoTickets, alreadyCreated: true };
     }
 
-    // 4. Sinh vé tham quan chính thức vào bảng museum_tickets (PostgreSQL + MongoDB)
+    const claimedMongoOrder = await Order.findOneAndUpdate(
+      { orderCode, status: { $ne: 'paid' } },
+      { $set: { status: 'paid', paidAt: new Date() } },
+      { new: true }
+    );
+    if (!claimedMongoOrder) {
+      const retryExisting = await Ticket.find({ notes: `Đơn hàng #${orderCode}` }).lean();
+      return { order, tickets: retryExisting, alreadyCreated: true };
+    }
+
     const createdTickets: any[] = [];
     const currentYear = new Date().getFullYear();
-
     for (const item of order.items || []) {
-      const qty = item.quantity || 1;
+      const qty = Math.max(1, item.quantity || 1);
       for (let i = 0; i < qty; i++) {
         const randomHex = crypto.randomBytes(3).toString('hex').toUpperCase();
         const ticketCode = `BTLS-${currentYear}-${randomHex}`;
-        const ticketId = `tk_${Date.now()}_${randomHex.toLowerCase()}`;
+        const qrDataUrl = await QRCode.toDataURL(ticketCode, { margin: 1, width: 250 }).catch(() => ticketCode);
 
-        // Sinh dữ liệu QR Code có chữ ký xác thực
-        const qrPayload = JSON.stringify({
-          code: ticketCode,
-          museum: 'BTLS_TPHCM',
-          order: orderCode,
-          name: order.customer_name,
-          email: order.customer_email,
-          type: item.ticket_type_code,
-          date: item.visit_date,
-          slot: item.time_slot
-        });
-
-        let qrDataUrl = '';
-        try {
-          qrDataUrl = await QRCode.toDataURL(qrPayload, {
-            margin: 1,
-            width: 250,
-            color: { dark: '#000000', light: '#FFFFFF' }
-          });
-        } catch {
-          qrDataUrl = ticketCode;
-        }
-
-        // Lưu vào PostgreSQL
-        await pgPool.query(
-          `INSERT INTO museum_tickets (
-            id, ticket_code, user_id, user_email, user_name, user_phone,
-            ticket_type, ticket_title, quantity, unit_price, total_amount,
-            visit_date, time_slot, status, payment_method, qr_code_data, order_id, notes
-          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18);`,
-          [
-            ticketId,
-            ticketCode,
-            order.user_id || null,
-            order.customer_email,
-            order.customer_name,
-            order.customer_phone,
-            item.ticket_type_code,
-            item.ticket_title,
-            1,
-            item.unit_price,
-            item.unit_price,
-            item.visit_date,
-            item.time_slot,
-            'paid',
-            'PayOS',
-            qrDataUrl,
-            order.id,
-            `Đơn hàng #${orderCode}`
-          ]
-        ).catch((insErr: any) => console.warn('[Insert Ticket PG Warning]:', insErr.message));
-
-        // Lưu vào MongoDB Mirror
         await Ticket.create({
           ticketCode,
           userId: order.user_id || 'guest',
@@ -656,10 +856,10 @@ export async function processOrderPaymentSuccess(orderCode: number, orderFromDb?
           qrCodeData: qrDataUrl,
           orderId: order.id,
           notes: `Đơn hàng #${orderCode}`
-        }).catch((err) => console.warn('[Ticket MongoDB Mirror Warning]:', err.message));
+        }).catch(() => {});
 
         createdTickets.push({
-          id: ticketId,
+          id: ticketCode,
           ticketCode,
           ticketTitle: item.ticket_title,
           visitDate: item.visit_date,
@@ -671,55 +871,52 @@ export async function processOrderPaymentSuccess(orderCode: number, orderFromDb?
       }
     }
 
-    console.log(`[processOrderPaymentSuccess] Đơn hàng #${orderCode} đã xác thực thành công, khởi tạo ${createdTickets.length} vé tham quan.`);
+    if (createdTickets.length > 0) {
+      sendOrderConfirmationEmail(order, orderCode, createdTickets);
+      try {
+        broadcastRealtimeEvent('order_paid', { orderCode, ticketsCount: createdTickets.length });
+        broadcastRealtimeEvent('tickets_updated', { action: 'create', orderCode });
+      } catch {}
+    }
 
-    // 5. Gửi email xác nhận kèm danh sách vé cho khách hàng
-    try {
-      const ticketsHtml = createdTickets
-        .map(
-          (t) => `
-            <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px; margin-bottom: 10px;">
-              <div style="font-size: 15px; font-weight: 700; color: #1e293b;">Mã vé: <span style="font-family: monospace; color: #0284c7;">${t.ticketCode}</span></div>
-              <div style="font-size: 13px; color: #64748b; margin-top: 4px;">${t.ticketTitle} • Ngày: ${t.visitDate} • Khung giờ: ${t.timeSlot}</div>
-            </div>`
-        )
-        .join('');
-
-      sendMail({
-        to: order.customer_email,
-        subject: `[Bảo Tàng Lịch Sử TP.HCM] Xác nhận thanh toán vé tham quan - Đơn hàng #${orderCode}`,
-        html: `
-          <div style="font-family: 'Be Vietnam Pro', sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; color: #1e293b;">
-            <h2 style="color: #0f172a; margin-top: 0;">Thanh toán vé tham quan thành công!</h2>
-            <p>Kính chào quý khách <strong>${order.customer_name}</strong>,</p>
-            <p>Hệ thống Bảo tàng Lịch sử TP. Hồ Chí Minh xin chân thành cảm ơn quý khách đã đặt vé tham quan. Đơn hàng <strong>#${orderCode}</strong> đã được thanh toán thành công với tổng số tiền <strong>${Number(order.total_amount).toLocaleString('vi-VN')} đ</strong>.</p>
-            
-            <h3 style="margin-top: 24px; color: #0f172a;">Danh sách vé tham quan của bạn:</h3>
-            ${ticketsHtml}
-
-            <p style="font-size: 13px; color: #64748b; margin-top: 20px;">Quý khách vui lòng xuất trình mã vé hoặc mã QR trên trang <a href="${process.env.PUBLIC_API_URL || 'http://localhost:5173'}/profile" style="color: #0284c7;">Hồ sơ cá nhân</a> tại cổng soát vé bảo tàng khi đến tham quan.</p>
-            <hr style="border: none; border-top: 1px solid #e2e8f0; margin: 24px 0;" />
-            <div style="font-size: 12px; color: #94a3b8;">Bảo tàng Lịch sử TP. Hồ Chí Minh • Số 2 Nguyễn Bỉnh Khiêm, P. Bến Nghé, Quận 1</div>
-          </div>
-        `
-      }).catch((mailErr: any) => console.warn('[Ticket Confirmation Mail Warning]:', mailErr.message));
-    } catch {}
-
-    // Phát sóng sự kiện Realtime để Client và Admin tự động cập nhật ngay lập tức
-    try {
-      broadcastRealtimeEvent('order_paid', { orderCode, ticketsCount: createdTickets.length });
-      broadcastRealtimeEvent('tickets_updated', { action: 'create', orderCode });
-    } catch {}
-
-    return {
-      order,
-      tickets: createdTickets,
-      alreadyCreated: false
-    };
+    return { order, tickets: createdTickets, alreadyCreated: false };
   } catch (err: any) {
     console.error('[processOrderPaymentSuccess Error]:', err);
     return null;
   }
+}
+
+function sendOrderConfirmationEmail(order: any, orderCode: number, createdTickets: any[]) {
+  try {
+    const ticketsHtml = createdTickets
+      .map(
+        (t) => `
+          <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px; margin-bottom: 10px;">
+            <div style="font-size: 15px; font-weight: 700; color: #1e293b;">Mã vé: <span style="font-family: monospace; color: #0284c7;">${t.ticketCode}</span></div>
+            <div style="font-size: 13px; color: #64748b; margin-top: 4px;">${t.ticketTitle} • Ngày: ${t.visitDate} • Khung giờ: ${t.timeSlot}</div>
+          </div>`
+      )
+      .join('');
+
+    sendMail({
+      to: order.customer_email,
+      subject: `[Bảo Tàng Lịch Sử TP.HCM] Xác nhận thanh toán vé tham quan - Đơn hàng #${orderCode}`,
+      html: `
+        <div style="font-family: 'Be Vietnam Pro', sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; color: #1e293b;">
+          <h2 style="color: #0f172a; margin-top: 0;">Thanh toán vé tham quan thành công!</h2>
+          <p>Kính chào quý khách <strong>${order.customer_name}</strong>,</p>
+          <p>Hệ thống Bảo tàng Lịch sử TP. Hồ Chí Minh xin chân thành cảm ơn quý khách đã đặt vé tham quan. Đơn hàng <strong>#${orderCode}</strong> đã được thanh toán thành công với tổng số tiền <strong>${Number(order.total_amount).toLocaleString('vi-VN')} đ</strong>.</p>
+          
+          <h3 style="margin-top: 24px; color: #0f172a;">Danh sách vé tham quan của bạn:</h3>
+          ${ticketsHtml}
+
+          <p style="font-size: 13px; color: #64748b; margin-top: 20px;">Quý khách vui lòng xuất trình mã vé hoặc mã QR trên trang <a href="${process.env.PUBLIC_API_URL || 'http://localhost:5173'}/profile" style="color: #0284c7;">Hồ sơ cá nhân</a> tại cổng soát vé bảo tàng khi đến tham quan.</p>
+          <hr style="border: none; border-top: 1px solid #e2e8f0; margin: 24px 0;" />
+          <div style="font-size: 12px; color: #94a3b8;">Bảo tàng Lịch sử TP. Hồ Chí Minh • Số 2 Nguyễn Bỉnh Khiêm, P. Bến Nghé, Quận 1</div>
+        </div>
+      `
+    }).catch((mailErr: any) => console.warn('[Ticket Confirmation Mail Warning]:', mailErr.message));
+  } catch {}
 }
 
 /**
