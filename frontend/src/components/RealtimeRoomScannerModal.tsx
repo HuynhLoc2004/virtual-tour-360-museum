@@ -101,6 +101,7 @@ export const RealtimeRoomScannerModal: React.FC<RealtimeRoomScannerModalProps> =
   // Quản lý cung góc 360° & Chế độ ống kính
   const [angleMode, setAngleMode] = useState<'8' | '12'>('8');
   const [lensMode, setLensMode] = useState<'0.5x' | '1x'>('0.5x');
+  const [hasUltraWide, setHasUltraWide] = useState<boolean>(false);
   const [showNativeCamPrompt, setShowNativeCamPrompt] = useState<boolean>(false);
 
   const [sectors, setSectors] = useState<RoomSector[]>(SECTORS_8);
@@ -416,8 +417,9 @@ export const RealtimeRoomScannerModal: React.FC<RealtimeRoomScannerModalProps> =
         await videoRef.current.play().catch(() => undefined);
       }
 
-      // Kiểm tra zoom nếu có
+      // Kiểm tra phần cứng ống kính siêu rộng 0.5x thực tế
       const videoTrack = stream.getVideoTracks()[0];
+      let ultraSupported = false;
       if (videoTrack) {
         try {
           const caps: any = (videoTrack.getCapabilities && videoTrack.getCapabilities()) || {};
@@ -425,11 +427,37 @@ export const RealtimeRoomScannerModal: React.FC<RealtimeRoomScannerModalProps> =
             await videoTrack.applyConstraints({
               advanced: [{ zoom: caps.zoom.min } as any]
             });
-            setLensMode('0.5x');
+            ultraSupported = true;
           }
         } catch (zoomErr) {
           console.warn('[Zoom Init]:', zoomErr);
         }
+
+        if (!ultraSupported && typeof navigator !== 'undefined' && navigator.mediaDevices?.enumerateDevices) {
+          try {
+            const devices = await navigator.mediaDevices.enumerateDevices();
+            const ultraDevice = devices.find(
+              (d) =>
+                d.kind === 'videoinput' &&
+                (d.label.toLowerCase().includes('ultra') ||
+                  d.label.toLowerCase().includes('0.5') ||
+                  d.label.toLowerCase().includes('wide-angle'))
+            );
+            if (ultraDevice?.deviceId) {
+              ultraSupported = true;
+            }
+          } catch (_) {}
+        }
+      }
+
+      setHasUltraWide(ultraSupported);
+      if (ultraSupported) {
+        setLensMode('0.5x');
+      } else {
+        setLensMode('1x');
+        setAngleMode('12');
+        setSectors(SECTORS_12);
+        showVerifyWarning('Thiết bị/trình duyệt không hỗ trợ cam 0.5x — đã tự chuyển sang 12 góc (1x) để ghép 360° không bị hụt góc.');
       }
 
       setIsCameraReady(true);
@@ -447,20 +475,28 @@ export const RealtimeRoomScannerModal: React.FC<RealtimeRoomScannerModalProps> =
   // Chuyển đổi ống kính: 0.5x Siêu Rộng hoặc 1x Tiêu chuẩn
   const handleSwitchLens = useCallback(
     async (mode: '0.5x' | '1x') => {
-      setLensMode(mode);
+      if (mode === '1x') {
+        setLensMode('1x');
+      }
       if (!streamRef.current) return;
       const track = streamRef.current.getVideoTracks()[0];
       if (!track) return;
 
       let zoomSuccess = false;
 
-      // Áp dụng zoom phần cứng W3C
+      // Áp dụng zoom phần cứng W3C (chỉ coi 0.5x hợp lệ khi zoom.min <= 0.8)
       try {
         const caps: any = (track.getCapabilities && track.getCapabilities()) || {};
-        if (caps.zoom) {
-          const targetZoom = mode === '0.5x' ? (caps.zoom.min || 0.5) : 1.0;
+        if (mode === '0.5x') {
+          if (caps.zoom && caps.zoom.min !== undefined && caps.zoom.min <= 0.8) {
+            await track.applyConstraints({
+              advanced: [{ zoom: caps.zoom.min } as any]
+            });
+            zoomSuccess = true;
+          }
+        } else if (caps.zoom) {
           await track.applyConstraints({
-            advanced: [{ zoom: targetZoom } as any]
+            advanced: [{ zoom: 1.0 } as any]
           });
           zoomSuccess = true;
         }
@@ -496,8 +532,15 @@ export const RealtimeRoomScannerModal: React.FC<RealtimeRoomScannerModalProps> =
         }
       }
 
-      if (mode === '0.5x' && !zoomSuccess) {
-        setShowNativeCamPrompt(true);
+      if (mode === '0.5x') {
+        if (zoomSuccess) {
+          setHasUltraWide(true);
+          setLensMode('0.5x');
+        } else {
+          setHasUltraWide(false);
+          setLensMode('1x');
+          setShowNativeCamPrompt(true);
+        }
       }
     },
     []
@@ -507,6 +550,10 @@ export const RealtimeRoomScannerModal: React.FC<RealtimeRoomScannerModalProps> =
   const handleSwitchAngleMode = useCallback(
     (newMode: '8' | '12') => {
       if (newMode === angleMode) return;
+      if (newMode === '8' && isCameraReady && !hasUltraWide) {
+        showVerifyWarning('Thiết bị đang dùng ống kính 1.0x (không có cam 0.5x), cần giữ 12 góc (1x) để ghép 360° không bị lỗi hụt góc.');
+        return;
+      }
       if (capturedCount > 0) {
         const ok = window.confirm(
           `Bạn đã chụp ${capturedCount} góc. Việc đổi chế độ sang ${newMode} góc sẽ thiết lập lại danh sách góc chụp 360°. Bạn có muốn tiếp tục?`
@@ -522,7 +569,7 @@ export const RealtimeRoomScannerModal: React.FC<RealtimeRoomScannerModalProps> =
       steadyTimeRef.current = 0;
       setStabilityProgress(0);
     },
-    [angleMode, capturedCount]
+    [angleMode, capturedCount, hasUltraWide, isCameraReady, showVerifyWarning]
   );
 
   // Vòng đời Modal & Sự kiện cảm biến
@@ -923,6 +970,7 @@ export const RealtimeRoomScannerModal: React.FC<RealtimeRoomScannerModalProps> =
           <button
             type="button"
             onClick={() => handleSwitchAngleMode('8')}
+            title={!hasUltraWide && isCameraReady ? 'Thiết bị chỉ hỗ trợ ống kính 1.0x trên trình duyệt' : 'Chế độ 8 góc cho ống kính 0.5x'}
             style={{
               border: 'none',
               background: angleMode === '8' ? '#8C2D19' : 'transparent',
@@ -931,7 +979,8 @@ export const RealtimeRoomScannerModal: React.FC<RealtimeRoomScannerModalProps> =
               fontWeight: angleMode === '8' ? 600 : 500,
               padding: '4px 10px',
               borderRadius: 4,
-              cursor: 'pointer',
+              cursor: !hasUltraWide && isCameraReady ? 'not-allowed' : 'pointer',
+              opacity: !hasUltraWide && isCameraReady && angleMode !== '8' ? 0.45 : 1,
               transition: 'background 0.15s ease'
             }}
           >
@@ -1250,6 +1299,7 @@ export const RealtimeRoomScannerModal: React.FC<RealtimeRoomScannerModalProps> =
           <button
             type="button"
             onClick={() => handleSwitchLens('0.5x')}
+            title={!hasUltraWide && isCameraReady ? 'Thiết bị chỉ hỗ trợ ống kính 1.0x trên trình duyệt' : 'Ống kính siêu rộng 0.5x'}
             style={{
               border: 'none',
               background: lensMode === '0.5x' ? '#8C2D19' : 'transparent',
@@ -1258,7 +1308,8 @@ export const RealtimeRoomScannerModal: React.FC<RealtimeRoomScannerModalProps> =
               fontSize: '11px',
               padding: '3px 9px',
               borderRadius: 4,
-              cursor: 'pointer'
+              cursor: !hasUltraWide && isCameraReady ? 'not-allowed' : 'pointer',
+              opacity: !hasUltraWide && isCameraReady && lensMode !== '0.5x' ? 0.45 : 1
             }}
           >
             0.5x
