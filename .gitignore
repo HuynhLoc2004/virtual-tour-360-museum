@@ -43,6 +43,14 @@ backend/maintenance_flag/*.json
 /*.py
 /*.ps1
 /*.png
-/*.jmx
+/*/*.jmx
 docker-compose.local.yml
+scripts/
+workspace_3dgs/
+TAN LOC - VI THANH/
+*.zip
+*.traineddata
+*.npz
+*.onnx
+resolved_pages.json
 
