@@ -437,9 +437,10 @@ export function evaluateFingerprintMatch(
     return { matched: true, matchLevel: 'exact', similarityPct: pct, metrics, reasons };
   }
 
-  // Tầng 2: Cùng cổ vật chụp lại góc gần tương đồng hoặc crop nhẹ / đổi sáng (ngưỡng chặt tránh nhầm cổ vật cùng loại)
+  // Tầng 2: Cùng cổ vật chụp lại góc gần tương đồng hoặc crop mạnh / đổi sáng (ngưỡng chặt tránh nhầm cổ vật cùng loại)
   const isHighVisual =
     (clipSim >= 0.945 && maxHash >= 0.85 && hsvSim >= 0.80) ||
+    (clipSim >= 0.942 && hsvSim >= 0.92 && maxHash >= 0.65) ||
     (dhashSim >= 0.90 && phashSim >= 0.86 && clipSim >= 0.88);
 
   if (isHighVisual) {
