@@ -16,6 +16,7 @@ import { pgUpsertArtifact, pgDeleteArtifact } from '../db/syncEngine.js';
 import {
   collectArtifactExtraImageUrls,
   detectDuplicateArtifact,
+  getFingerprintBackfillStatus,
   indexArtifactVisualFingerprint,
   runFingerprintBackfill
 } from '../services/artifactVisualDedup.js';
@@ -324,6 +325,19 @@ artifactsRouter.post('/colab-tunnel', async (req: Request, res: Response) => {
 });
 
 /**
+ * GET /api/artifacts/fingerprint-status
+ * Thống kê trạng thái đồng bộ dấu vân tay thị giác AI (CLIP 512D) cho kho hiện vật
+ */
+artifactsRouter.get('/fingerprint-status', async (_req: Request, res: Response) => {
+  try {
+    const status = await getFingerprintBackfillStatus();
+    res.json({ success: true, data: status });
+  } catch (err: any) {
+    res.status(500).json({ success: false, message: 'Lỗi kiểm tra trạng thái dấu vân tay AI: ' + (err?.message || '') });
+  }
+});
+
+/**
  * GET /api/artifacts/:id
  * Chi tiết một hiện vật (PostgreSQL Primary + Redis cache TTL 600s + MongoDB Fallback)
  */
@@ -445,11 +459,12 @@ artifactsRouter.post('/check-duplicate', async (req: Request, res: Response) => 
  */
 artifactsRouter.post('/reindex-fingerprints', async (_req: Request, res: Response) => {
   try {
-    const stats = await runFingerprintBackfill(200);
+    const stats = await runFingerprintBackfill(1000);
+    const status = await getFingerprintBackfillStatus();
     res.json({
       success: true,
-      message: `Đã đồng bộ dấu vân tay AI cho ${stats.newlyIndexed} hiện vật mới (${stats.alreadyIndexed}/${stats.total} đã sẵn sàng).`,
-      data: stats
+      message: `Đã đồng bộ dấu vân tay AI cho ${stats.newlyIndexed} hiện vật (${status.multiAngleReady}/${status.total} hoàn chỉnh đa góc).`,
+      data: { ...stats, ...status }
     });
   } catch (err: any) {
     res.status(500).json({ success: false, message: 'Lỗi đồng bộ vector ảnh: ' + (err?.message || '') });
@@ -1242,6 +1257,19 @@ artifactsRouter.post('/:id/generate-3d', async (req: Request, res: Response) => 
 });
 
 /**
+ * GET /api/artifacts/fingerprint-status
+ * Thống kê trạng thái đồng bộ dấu vân tay thị giác AI (CLIP 512D) cho kho hiện vật
+ */
+artifactsRouter.get('/fingerprint-status', async (_req: Request, res: Response) => {
+  try {
+    const status = await getFingerprintBackfillStatus();
+    res.json({ success: true, data: status });
+  } catch (err: any) {
+    res.status(500).json({ success: false, message: 'Lỗi kiểm tra trạng thái dấu vân tay AI: ' + (err?.message || '') });
+  }
+});
+
+/**
  * GET /api/artifacts/:id/3d-status
  * Tra cứu tiến độ tạo mô hình 3D của hiện vật
  */
@@ -1280,6 +1308,19 @@ artifactsRouter.get('/:id/3d-status', async (req: Request, res: Response) => {
     });
   } catch (err: any) {
     res.status(500).json({ success: false, message: 'Lỗi kiểm tra trạng thái 3D: ' + err.message });
+  }
+});
+
+/**
+ * GET /api/artifacts/fingerprint-status
+ * Thống kê trạng thái đồng bộ dấu vân tay thị giác AI (CLIP 512D) cho kho hiện vật
+ */
+artifactsRouter.get('/fingerprint-status', async (_req: Request, res: Response) => {
+  try {
+    const status = await getFingerprintBackfillStatus();
+    res.json({ success: true, data: status });
+  } catch (err: any) {
+    res.status(500).json({ success: false, message: 'Lỗi kiểm tra trạng thái dấu vân tay AI: ' + (err?.message || '') });
   }
 });
 

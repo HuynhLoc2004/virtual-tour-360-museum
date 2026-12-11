@@ -44,7 +44,7 @@ import {
   Server
 } from 'lucide-react';
 import { api, API_ROOT } from '../../services/api';
-import { Artifact, ArtifactDuplicateCheckResult, LanguageItem, MuseumRoom, TopicItem } from '../../types';
+import { Artifact, ArtifactDuplicateCheckResult, ArtifactFingerprintStatus, LanguageItem, MuseumRoom, TopicItem } from '../../types';
 import { TopicManagementModal } from '../../components/TopicManagementModal';
 import { Turntable360Viewer } from '../../components/Turntable360Viewer';
 import { Pagination } from '../../components/Pagination';
@@ -95,6 +95,8 @@ export const AdminArtifactsPage: React.FC = () => {
   const [isCheckingDuplicate, setIsCheckingDuplicate] = useState(false);
   const [duplicateCheckResult, setDuplicateCheckResult] = useState<ArtifactDuplicateCheckResult | null>(null);
   const [forceCreateDuplicate, setForceCreateDuplicate] = useState(false);
+  const [fingerprintStatus, setFingerprintStatus] = useState<ArtifactFingerprintStatus | null>(null);
+  const [isReindexingFingerprints, setIsReindexingFingerprints] = useState(false);
 
   const [isViewerModalOpen, setIsViewerModalOpen] = useState(false);
   const [activeViewerArtifact, setActiveViewerArtifact] = useState<Artifact | null>(null);
@@ -194,12 +196,51 @@ export const AdminArtifactsPage: React.FC = () => {
     }
   };
 
+  const fetchFingerprintStatus = async () => {
+    try {
+      const st = await api.getArtifactFingerprintStatus();
+      setFingerprintStatus(st);
+    } catch {}
+  };
+
+  const handleReindexFingerprints = async () => {
+    if (isReindexingFingerprints) return;
+    try {
+      setIsReindexingFingerprints(true);
+      const res = await api.reindexArtifactFingerprints();
+      const readyCount = res.multiAngleReady ?? res.alreadyIndexed + res.newlyIndexed;
+      setFingerprintStatus({
+        total: res.total,
+        indexed: res.indexed ?? readyCount,
+        multiAngleReady: readyCount,
+        missing: res.missing ?? res.failed ?? 0,
+        withoutImage: res.withoutImage ?? 0,
+        isBackfillRunning: false
+      });
+      showToast(
+        `Đã đồng bộ dấu vân tay AI: ${readyCount}/${res.total} hiện vật sẵn sàng${res.newlyIndexed > 0 ? ` (+${res.newlyIndexed} mới)` : ''}.`,
+        'success'
+      );
+    } catch (err: any) {
+      showToast(err.message || 'Lỗi đồng bộ dấu vân tay AI', 'error');
+    } finally {
+      setIsReindexingFingerprints(false);
+    }
+  };
+
   useEffect(() => {
     fetchArtifacts();
     fetchLanguages();
     fetchRooms();
     fetchTopics();
+    fetchFingerprintStatus();
   }, []);
+
+  useEffect(() => {
+    if (!fingerprintStatus?.isBackfillRunning) return;
+    const timer = setInterval(fetchFingerprintStatus, 4000);
+    return () => clearInterval(timer);
+  }, [fingerprintStatus?.isBackfillRunning]);
 
   // Lắng nghe phím Escape để đóng nhanh các modal
   useEffect(() => {
@@ -1720,7 +1761,46 @@ export const AdminArtifactsPage: React.FC = () => {
             <button
               type="button"
               className="btn btn-secondary btn-sm"
-              onClick={fetchArtifacts}
+              onClick={handleReindexFingerprints}
+              disabled={isReindexingFingerprints}
+              title="Kiểm tra & đồng bộ dấu vân tay hình ảnh AI (CLIP 512D + góc chụp phụ) cho toàn bộ kho hiện vật"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 6,
+                borderColor:
+                  fingerprintStatus && fingerprintStatus.missing > 0
+                    ? 'rgba(245, 158, 11, 0.5)'
+                    : 'rgba(16, 185, 129, 0.4)',
+                color:
+                  fingerprintStatus && fingerprintStatus.missing > 0
+                    ? '#F59E0B'
+                    : '#10B981'
+              }}
+            >
+              {isReindexingFingerprints || fingerprintStatus?.isBackfillRunning ? (
+                <Loader2 size={14} className="spin" />
+              ) : fingerprintStatus && fingerprintStatus.missing > 0 ? (
+                <AlertCircle size={14} />
+              ) : (
+                <CheckCircle2 size={14} />
+              )}
+              <span>
+                {isReindexingFingerprints || fingerprintStatus?.isBackfillRunning
+                  ? 'Đang đồng bộ AI...'
+                  : fingerprintStatus
+                    ? `Vân tay AI (${fingerprintStatus.multiAngleReady}/${fingerprintStatus.total})`
+                    : 'Đồng bộ vân tay AI'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => {
+                fetchArtifacts();
+                fetchFingerprintStatus();
+              }}
               disabled={loading}
               style={{ display: 'flex', alignItems: 'center', gap: 6 }}
             >

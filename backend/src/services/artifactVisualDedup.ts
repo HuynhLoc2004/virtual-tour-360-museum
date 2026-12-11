@@ -714,77 +714,133 @@ export async function indexArtifactVisualFingerprint(
   }
 }
 
-let isBackfillRunning = false;
+export interface FingerprintBackfillStatus {
+  total: number;
+  indexed: number;
+  multiAngleReady: number;
+  missing: number;
+  withoutImage: number;
+  isBackfillRunning: boolean;
+}
 
-export async function runFingerprintBackfill(maxItems = 100): Promise<{
+function inspectArtifactIndexState(art: CatalogRecord): {
+  primaryUrl: string;
+  extraUrls: string[];
+  hasClip: boolean;
+  isComplete: boolean;
+} {
+  const hasClip = Array.isArray(art.visualFingerprint?.clipEmbedding) && art.visualFingerprint!.clipEmbedding!.length > 0;
+  const primaryUrl = pickPrimaryImageUrl(art);
+  const extraUrls = primaryUrl ? collectArtifactExtraImageUrls(art, primaryUrl) : [];
+  const savedExtraCount = Array.isArray(art.visualFingerprint?.additionalFingerprints)
+    ? art.visualFingerprint!.additionalFingerprints!.length
+    : 0;
+  const isComplete = Boolean(
+    hasClip && (!primaryUrl || (art.visualFingerprint?.sourceImageUrl === primaryUrl && savedExtraCount >= extraUrls.length))
+  );
+  return { primaryUrl, extraUrls, hasClip, isComplete };
+}
+
+let isBackfillRunning = false;
+let activeBackfillPromise: Promise<{
+  total: number;
+  alreadyIndexed: number;
+  newlyIndexed: number;
+  failed: number;
+}> | null = null;
+
+export async function getFingerprintBackfillStatus(): Promise<FingerprintBackfillStatus> {
+  const catalog = await loadUnifiedCatalog();
+  let indexed = 0;
+  let multiAngleReady = 0;
+  let missing = 0;
+  let withoutImage = 0;
+
+  for (const art of catalog) {
+    const st = inspectArtifactIndexState(art);
+    if (!st.primaryUrl) {
+      withoutImage++;
+      if (st.hasClip) indexed++;
+      continue;
+    }
+    if (st.hasClip) indexed++;
+    if (st.isComplete) multiAngleReady++;
+    else missing++;
+  }
+
+  return {
+    total: catalog.length,
+    indexed,
+    multiAngleReady,
+    missing,
+    withoutImage,
+    isBackfillRunning
+  };
+}
+
+export async function runFingerprintBackfill(maxItems = 1000): Promise<{
   total: number;
   alreadyIndexed: number;
   newlyIndexed: number;
   failed: number;
 }> {
-  if (isBackfillRunning) {
-    const catalog = await loadUnifiedCatalog();
-    const indexed = catalog.filter((a) => Array.isArray(a.visualFingerprint?.clipEmbedding) && a.visualFingerprint!.clipEmbedding!.length > 0).length;
-    return { total: catalog.length, alreadyIndexed: indexed, newlyIndexed: 0, failed: 0 };
+  if (isBackfillRunning && activeBackfillPromise) {
+    return await activeBackfillPromise;
   }
 
   isBackfillRunning = true;
-  try {
-    const catalog = await loadUnifiedCatalog();
-    let alreadyIndexed = 0;
-    let newlyIndexed = 0;
-    let failed = 0;
+  activeBackfillPromise = (async () => {
+    try {
+      const catalog = await loadUnifiedCatalog();
+      let alreadyIndexed = 0;
+      let newlyIndexed = 0;
+      let failed = 0;
 
-    for (const art of catalog) {
-      const hasClip = Array.isArray(art.visualFingerprint?.clipEmbedding) && art.visualFingerprint!.clipEmbedding!.length > 0;
-      const primaryUrl = pickPrimaryImageUrl(art);
-      const extraUrls = collectArtifactExtraImageUrls(art, primaryUrl);
-      const savedExtraCount = Array.isArray(art.visualFingerprint?.additionalFingerprints)
-        ? art.visualFingerprint!.additionalFingerprints!.length
-        : 0;
-      if (hasClip && art.visualFingerprint?.sourceImageUrl === primaryUrl && savedExtraCount >= extraUrls.length) {
-        alreadyIndexed++;
-        continue;
+      for (const art of catalog) {
+        const st = inspectArtifactIndexState(art);
+        if (st.isComplete) {
+          alreadyIndexed++;
+          continue;
+        }
+        if (newlyIndexed + failed >= maxItems) continue;
+        if (!st.primaryUrl) {
+          failed++;
+          continue;
+        }
+        const fp = await indexArtifactVisualFingerprint(art.id, art.code, st.primaryUrl, st.extraUrls);
+        if (fp) newlyIndexed++;
+        else failed++;
       }
-      if (hasClip && !primaryUrl) {
-        alreadyIndexed++;
-        continue;
+
+      if (newlyIndexed > 0) {
+        await cacheDelPattern('artifacts:*').catch(() => {});
       }
-      if (newlyIndexed + failed >= maxItems) continue;
-      if (!primaryUrl) {
-        failed++;
-        continue;
-      }
-      const fp = await indexArtifactVisualFingerprint(art.id, art.code, primaryUrl, extraUrls);
-      if (fp) newlyIndexed++;
-      else failed++;
+
+      return {
+        total: catalog.length,
+        alreadyIndexed,
+        newlyIndexed,
+        failed
+      };
+    } finally {
+      isBackfillRunning = false;
+      activeBackfillPromise = null;
     }
+  })();
 
-    if (newlyIndexed > 0) {
-      await cacheDelPattern('artifacts:*').catch(() => {});
-    }
-
-    return {
-      total: catalog.length,
-      alreadyIndexed,
-      newlyIndexed,
-      failed
-    };
-  } finally {
-    isBackfillRunning = false;
-  }
+  return await activeBackfillPromise;
 }
 
 export function scheduleStartupFingerprintBackfill(): void {
   setTimeout(async () => {
     try {
-      console.log('[VisualDedup] Bắt đầu kiểm tra & đồng bộ vector CLIP 512D cho các hiện vật chưa có dấu vân tay...');
-      const res = await runFingerprintBackfill(200);
+      console.log('[VisualDedup] Bắt đầu kiểm tra & đồng bộ vector CLIP 512D cho toàn bộ kho hiện vật...');
+      const res = await runFingerprintBackfill(1000);
       console.log(`[VisualDedup] Hoàn tất đồng bộ ngầm: Tổng ${res.total}, Đã có sẵn ${res.alreadyIndexed}, Mới lập chỉ mục ${res.newlyIndexed}, Lỗi ${res.failed}`);
     } catch (err: any) {
       console.warn('[VisualDedup] Lỗi đồng bộ nền:', err.message);
     }
-  }, 12000);
+  }, 6000);
 }
 
 // ============================================================================
@@ -822,11 +878,9 @@ export async function detectDuplicateArtifact(
   }
 
   // Nếu vẫn còn hiện vật chưa index do vượt syncLimit, đẩy tiến trình nền chạy tiếp không chặn request
-  const remainingUnindexed = catalog.filter(
-    (a) => !(Array.isArray(a.visualFingerprint?.clipEmbedding) && a.visualFingerprint!.clipEmbedding!.length > 0) && pickPrimaryImageUrl(a)
-  ).length;
+  const remainingUnindexed = catalog.filter((a) => !inspectArtifactIndexState(a).isComplete && Boolean(pickPrimaryImageUrl(a))).length;
   if (remainingUnindexed > 0 && !isBackfillRunning) {
-    runFingerprintBackfill(200).catch(() => {});
+    runFingerprintBackfill(1000).catch(() => {});
   }
 
   const matches: DuplicateMatchItem[] = [];

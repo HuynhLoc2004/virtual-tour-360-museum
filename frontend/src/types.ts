@@ -655,6 +655,15 @@ export interface ArtifactDuplicateCheckResult {
   matches: ArtifactDuplicateMatch[];
 }
 
+export interface ArtifactFingerprintStatus {
+  total: number;
+  indexed: number;
+  multiAngleReady: number;
+  missing: number;
+  withoutImage: number;
+  isBackfillRunning: boolean;
+}
+
 export type SpatialDirection = 'front' | 'back' | 'left' | 'right' | 'center';
 
 export interface FloorPlanNode {

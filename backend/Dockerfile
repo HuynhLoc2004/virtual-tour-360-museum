@@ -48,6 +48,9 @@ COPY --from=ts-builder /app/backend/node_modules ./node_modules
 COPY --from=ts-builder /app/backend/dist ./dist
 COPY stitching_worker /app/stitching_worker
 
+# Tải sẵn mô hình Rembg u2netp & CLIP ViT-B/32 ONNX vào Docker image cache để khởi động nhanh, không lỗi cold-start
+RUN python3 -c "import rembg; rembg.new_session('u2netp'); from huggingface_hub import hf_hub_download; [hf_hub_download('Xenova/clip-vit-base-patch32', f) for f in ('onnx/vision_model_quantized.onnx', 'onnx/text_model_quantized.onnx', 'tokenizer.json')]" || true
+
 # Tạo thư mục uploads tĩnh
 RUN mkdir -p /app/backend/public/uploads/splats
 
@@ -58,6 +61,7 @@ ENV PYTHON_PATH=python3
 ENV STITCHER_SCRIPT=/app/stitching_worker/stitcher.py
 ENV ARTIFACT_3D_SCRIPT=/app/stitching_worker/artifact_3d_generator.py
 ENV REMOVE_BG_SCRIPT=/app/stitching_worker/remove_bg.py
+ENV VISUAL_FINGERPRINT_SCRIPT=/app/stitching_worker/artifact_visual_fingerprint.py
 
 EXPOSE 3000
 

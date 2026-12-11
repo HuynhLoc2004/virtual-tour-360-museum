@@ -748,7 +748,26 @@ export const api = {
     return json.data;
   },
 
-  async reindexArtifactFingerprints(): Promise<{ total: number; alreadyIndexed: number; newlyIndexed: number; failed: number }> {
+  async getArtifactFingerprintStatus(): Promise<import('../types').ArtifactFingerprintStatus> {
+    const res = await fetch(`${API_BASE}/artifacts/fingerprint-status`, {
+      headers: getAuthHeaders()
+    });
+    const json = await safeJson(res, 'Lỗi kiểm tra trạng thái dấu vân tay AI');
+    if (!json.success) throw new Error(json.message || 'Lỗi kiểm tra trạng thái dấu vân tay AI');
+    return json.data;
+  },
+
+  async reindexArtifactFingerprints(): Promise<{
+    total: number;
+    alreadyIndexed: number;
+    newlyIndexed: number;
+    failed: number;
+    indexed?: number;
+    multiAngleReady?: number;
+    missing?: number;
+    withoutImage?: number;
+    isBackfillRunning?: boolean;
+  }> {
     const res = await fetch(`${API_BASE}/artifacts/reindex-fingerprints`, {
       method: 'POST',
       headers: getAuthHeaders(true)
