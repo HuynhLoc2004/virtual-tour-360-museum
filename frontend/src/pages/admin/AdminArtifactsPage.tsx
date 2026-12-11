@@ -560,12 +560,12 @@ export const AdminArtifactsPage: React.FC = () => {
       dimensions: dimVal
     };
 
-    if (!normalizedArtifact.id && duplicateCheckResult?.hasDuplicate && !forceCreateDuplicate) {
+    if (duplicateCheckResult?.hasDuplicate && !forceCreateDuplicate) {
       const top = duplicateCheckResult.matches[0];
       showToast(
         top
-          ? `Ảnh hiện vật bị trùng ${top.similarityPct}% với "${top.name}" (${top.code}). Hãy mở hiện vật đã có hoặc tích xác nhận tạo mới bên dưới cảnh báo!`
-          : 'Phát hiện hiện vật trùng lặp hình ảnh. Vui lòng đối chiếu trước khi tạo mới!',
+          ? `Ảnh hiện vật bị trùng ${top.similarityPct}% với "${top.name}" (${top.code}). Hãy mở hiện vật đã có hoặc tích xác nhận bên dưới cảnh báo!`
+          : 'Phát hiện hiện vật trùng lặp hình ảnh. Vui lòng đối chiếu trước khi lưu!',
         'warning'
       );
       return;
@@ -575,7 +575,10 @@ export const AdminArtifactsPage: React.FC = () => {
       setIsSaving(true);
       let savedArtifact: Artifact;
       if (normalizedArtifact.id) {
-        savedArtifact = await api.updateArtifact(normalizedArtifact.id, normalizedArtifact);
+        savedArtifact = await api.updateArtifact(normalizedArtifact.id, {
+          ...normalizedArtifact,
+          forceCreateDuplicate
+        });
         showToast('Đã cập nhật hồ sơ hiện vật thành công!', 'success');
       } else {
         savedArtifact = await api.createArtifact({
@@ -646,7 +649,7 @@ export const AdminArtifactsPage: React.FC = () => {
         };
       });
       showToast('Đã tải ảnh tư liệu hiện vật thành công', 'success');
-      if (!hadAny && !editingArtifact?.id) {
+      if (!hadAny) {
         runDuplicateVisualCheck(url, editingArtifact?.id);
       }
     } catch (err: any) {
@@ -691,7 +694,7 @@ export const AdminArtifactsPage: React.FC = () => {
         }
       });
       showToast('Đã tải ảnh tư liệu thành công', 'success');
-      if (slot === 0 && !editingArtifact?.id) {
+      if (slot === 0) {
         runDuplicateVisualCheck(url, editingArtifact?.id);
       }
     } catch (err: any) {
@@ -731,7 +734,7 @@ export const AdminArtifactsPage: React.FC = () => {
         };
       });
       showToast(`Đã tải lên thành công ${newUrls.length} ảnh tư liệu!`, 'success');
-      if (!hadPrimary && newUrls[0] && !editingArtifact?.id) {
+      if (!hadPrimary && newUrls[0]) {
         runDuplicateVisualCheck(newUrls[0], editingArtifact?.id);
       }
     } catch (err: any) {
@@ -757,7 +760,7 @@ export const AdminArtifactsPage: React.FC = () => {
       };
     });
     showToast('Đã đặt làm ảnh đại diện chính', 'info');
-    if (chosenUrl && !editingArtifact?.id) {
+    if (chosenUrl) {
       runDuplicateVisualCheck(chosenUrl, editingArtifact?.id);
     }
   };
@@ -779,6 +782,8 @@ export const AdminArtifactsPage: React.FC = () => {
     if (remaining.length === 0) {
       setDuplicateCheckResult(null);
       setForceCreateDuplicate(false);
+    } else if (index === 0 && remaining[0]) {
+      runDuplicateVisualCheck(remaining[0], editingArtifact?.id);
     }
   };
 
@@ -3105,19 +3110,19 @@ export const AdminArtifactsPage: React.FC = () => {
                             ))}
                           </div>
 
-                          {!editingArtifact?.id && (
-                            <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', fontSize: '12px', color: 'var(--heading-color)', marginTop: 2 }}>
-                              <input
-                                type="checkbox"
-                                checked={forceCreateDuplicate}
-                                onChange={(e) => setForceCreateDuplicate(e.target.checked)}
-                                style={{ width: 15, height: 15, accentColor: '#EF4444', cursor: 'pointer' }}
-                              />
-                              <span>
-                                Tôi đã đối chiếu và xác nhận đây là cổ vật riêng biệt (VD: hiện vật cặp đôi cùng kiểu dáng), vẫn tiếp tục tạo mới
-                              </span>
-                            </label>
-                          )}
+                          <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', fontSize: '12px', color: 'var(--heading-color)', marginTop: 2 }}>
+                            <input
+                              type="checkbox"
+                              checked={forceCreateDuplicate}
+                              onChange={(e) => setForceCreateDuplicate(e.target.checked)}
+                              style={{ width: 15, height: 15, accentColor: '#EF4444', cursor: 'pointer' }}
+                            />
+                            <span>
+                              {editingArtifact?.id
+                                ? 'Tôi đã đối chiếu và xác nhận đây là cổ vật riêng biệt, vẫn tiếp tục cập nhật ảnh này'
+                                : 'Tôi đã đối chiếu và xác nhận đây là cổ vật riêng biệt (VD: hiện vật cặp đôi cùng kiểu dáng), vẫn tiếp tục tạo mới'}
+                            </span>
+                          </label>
                         </div>
                       ) : duplicateCheckResult ? (
                         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, fontSize: '12px' }}>

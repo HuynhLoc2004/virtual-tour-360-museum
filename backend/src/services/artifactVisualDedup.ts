@@ -7,6 +7,13 @@ import { ArtifactModel } from '../models/Artifact.js';
 import { pgPool } from '../db/postgres.js';
 import { cacheDelPattern } from './redis.js';
 
+export interface VisualFingerprintVariant {
+  transform: 'mirror' | 'rot90' | 'rot180' | 'rot270' | string;
+  dhash: string;
+  phash: string;
+  clipEmbedding: number[];
+}
+
 export interface ArtifactVisualFingerprint {
   sha256: string;
   dhash: string;
@@ -17,6 +24,8 @@ export interface ArtifactVisualFingerprint {
   isolatedForeground?: boolean;
   sourceImageUrl?: string;
   updatedAt?: string;
+  additionalFingerprints?: ArtifactVisualFingerprint[];
+  variantProbes?: VisualFingerprintVariant[];
 }
 
 export interface DuplicateMatchItem {
@@ -119,7 +128,7 @@ class VisualFingerprintDaemon {
           settled = true;
           rejectReady(new Error('Python visual fingerprint daemon khởi động quá thời gian'));
         }
-      }, 45000);
+      }, 120000);
 
       const rl = readline.createInterface({ input: proc.stdout });
       rl.on('line', (line) => {
@@ -182,7 +191,7 @@ class VisualFingerprintDaemon {
     return this.readyPromise;
   }
 
-  public run(imagePath: string, timeoutMs = 45000): Promise<ArtifactVisualFingerprint & { timingMs: number }> {
+  public run(imagePath: string, probeMode = false, timeoutMs = 90000): Promise<ArtifactVisualFingerprint & { timingMs: number }> {
     const taskPromise = this.queue.then(async () => {
       await this.ensureStarted();
       if (!this.proc || !this.proc.stdin.writable) {
@@ -196,7 +205,7 @@ class VisualFingerprintDaemon {
         }, timeoutMs);
 
         this.pending.set(reqId, { reqId, resolve, reject, timer });
-        this.proc!.stdin.write(JSON.stringify({ reqId, path: imagePath }) + '\n');
+        this.proc!.stdin.write(JSON.stringify({ reqId, path: imagePath, probe: probeMode }) + '\n');
       });
     });
 
@@ -279,8 +288,17 @@ export async function resolveImageToLocalTempOrPath(imageUrl: string): Promise<{
 
 const recentProbeCache = new Map<string, { fp: ArtifactVisualFingerprint; expiresAt: number }>();
 
-export async function extractVisualFingerprint(imageUrl: string): Promise<ArtifactVisualFingerprint & { timingMs: number }> {
-  const cacheKey = imageUrl.trim();
+function computeLocalSha256(filePath: string): string {
+  const hash = crypto.createHash('sha256');
+  hash.update(fs.readFileSync(filePath));
+  return hash.digest('hex');
+}
+
+export async function extractVisualFingerprint(
+  imageUrl: string,
+  probeMode = false
+): Promise<ArtifactVisualFingerprint & { timingMs: number }> {
+  const cacheKey = `${probeMode ? 'probe' : 'index'}::${imageUrl.trim()}`;
   const cached = recentProbeCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
     return { ...cached.fp, timingMs: 0 };
@@ -288,7 +306,27 @@ export async function extractVisualFingerprint(imageUrl: string): Promise<Artifa
 
   const { localPath, isTemp } = await resolveImageToLocalTempOrPath(imageUrl);
   try {
-    const res = await daemon.run(localPath);
+    let res: any;
+    try {
+      res = await daemon.run(localPath, probeMode);
+    } catch (daemonErr: any) {
+      // Fallback SHA-256 thuần Node.js nếu Python AI tạm thời quá tải/thiếu môi trường
+      console.warn('[VisualDedup] Fallback SHA-256 Node.js:', daemonErr?.message);
+      const shaOnly = computeLocalSha256(localPath);
+      return {
+        sha256: shaOnly,
+        dhash: '',
+        phash: '',
+        hsvHist: [],
+        clipEmbedding: [],
+        embeddingDim: 0,
+        isolatedForeground: false,
+        sourceImageUrl: imageUrl,
+        updatedAt: new Date().toISOString(),
+        timingMs: 0
+      };
+    }
+
     const fp: ArtifactVisualFingerprint = {
       sha256: String(res.sha256 || ''),
       dhash: String(res.dhash || ''),
@@ -298,10 +336,11 @@ export async function extractVisualFingerprint(imageUrl: string): Promise<Artifa
       embeddingDim: Number(res.embeddingDim || (res.clipEmbedding?.length || 0)),
       isolatedForeground: Boolean(res.isolatedForeground),
       sourceImageUrl: imageUrl,
-      updatedAt: new Date().toISOString()
+      updatedAt: new Date().toISOString(),
+      ...(probeMode && Array.isArray(res.variantProbes) ? { variantProbes: res.variantProbes } : {})
     };
     if (!imageUrl.startsWith('data:image/')) {
-      if (recentProbeCache.size > 30) {
+      if (recentProbeCache.size > 40) {
         const firstKey = recentProbeCache.keys().next().value;
         if (firstKey) recentProbeCache.delete(firstKey);
       }
@@ -441,8 +480,103 @@ interface CatalogRecord {
   thumbnailUrl: string;
   originalPhotoUrl: string;
   images: string[];
+  anglePhotos?: Array<{ url?: string; label?: string }>;
   model3dUrl?: string;
   visualFingerprint?: Partial<ArtifactVisualFingerprint>;
+}
+
+const MATCH_LEVEL_RANK: Record<'exact' | 'high' | 'similar', number> = {
+  exact: 3,
+  high: 2,
+  similar: 1
+};
+
+function transformLabel(t: string): string {
+  switch (t) {
+    case 'mirror': return 'lật gương ngang';
+    case 'rot90': return 'xoay 90°';
+    case 'rot180': return 'xoay 180°';
+    case 'rot270': return 'xoay 270°';
+    default: return t;
+  }
+}
+
+export function evaluateFingerprintWithVariantsAndAngles(
+  probe: ArtifactVisualFingerprint,
+  primaryTarget: ArtifactVisualFingerprint
+) {
+  const probeVariants: Array<{ fp: ArtifactVisualFingerprint; transform: string | null }> = [
+    { fp: probe, transform: null },
+    ...(Array.isArray(probe.variantProbes)
+      ? probe.variantProbes.map((v) => ({
+          fp: {
+            sha256: '',
+            dhash: v.dhash,
+            phash: v.phash,
+            hsvHist: probe.hsvHist,
+            clipEmbedding: v.clipEmbedding,
+            embeddingDim: v.clipEmbedding?.length || probe.embeddingDim
+          } as ArtifactVisualFingerprint,
+          transform: v.transform
+        }))
+      : [])
+  ];
+
+  const targetAngles: Array<{ fp: ArtifactVisualFingerprint; angleIdx: number }> = [
+    { fp: primaryTarget, angleIdx: 0 },
+    ...(Array.isArray(primaryTarget.additionalFingerprints)
+      ? primaryTarget.additionalFingerprints.map((afp, i) => ({ fp: afp, angleIdx: i + 1 }))
+      : [])
+  ];
+
+  let best: ReturnType<typeof evaluateFingerprintMatch> = null;
+  let bestTransform: string | null = null;
+  let bestAngleIdx = 0;
+
+  for (const pv of probeVariants) {
+    for (const ta of targetAngles) {
+      const m = evaluateFingerprintMatch(pv.fp, ta.fp);
+      if (!m) continue;
+      const isBetter =
+        !best ||
+        MATCH_LEVEL_RANK[m.matchLevel] > MATCH_LEVEL_RANK[best.matchLevel] ||
+        (MATCH_LEVEL_RANK[m.matchLevel] === MATCH_LEVEL_RANK[best.matchLevel] && m.similarityPct > best.similarityPct);
+      if (isBetter) {
+        best = m;
+        bestTransform = pv.transform;
+        bestAngleIdx = ta.angleIdx;
+      }
+    }
+  }
+
+  if (!best) return null;
+  const reasons = [...best.reasons];
+  if (bestTransform) {
+    reasons.unshift(`Phát hiện trùng khớp sau khi tự động chuẩn hóa ${transformLabel(bestTransform)}`);
+  }
+  if (bestAngleIdx > 0) {
+    reasons.push(`Khớp trực tiếp với ảnh góc chụp #${bestAngleIdx + 1} của cổ vật đã lưu`);
+  }
+  return { ...best, reasons };
+}
+
+export function collectArtifactExtraImageUrls(
+  art: { originalPhotoUrl?: string; images?: string[]; thumbnailUrl?: string; anglePhotos?: Array<{ url?: string }> },
+  primaryUrl: string,
+  maxExtra = 5
+): string[] {
+  const seen = new Set<string>([primaryUrl.trim()]);
+  const extras: string[] = [];
+  const pushIfValid = (u?: string) => {
+    if (!u || typeof u !== 'string') return;
+    const clean = u.trim();
+    if (!clean || clean.includes('isolated_') || seen.has(clean)) return;
+    seen.add(clean);
+    extras.push(clean);
+  };
+  if (Array.isArray(art.images)) art.images.forEach(pushIfValid);
+  if (Array.isArray(art.anglePhotos)) art.anglePhotos.forEach((p) => pushIfValid(p?.url));
+  return extras.slice(0, maxExtra);
 }
 
 function parseJsonField<T>(val: any, fallback: T): T {
@@ -470,7 +604,7 @@ async function loadUnifiedCatalog(): Promise<CatalogRecord[]> {
     const pgRes = await pgPool.query(`
       SELECT id, code, name, period, category, room_code as "roomCode",
              thumbnail_url as "thumbnailUrl", original_photo_url as "originalPhotoUrl",
-             images, model_3d_url as "model3dUrl", visual_fingerprint as "visualFingerprint"
+             images, angle_photos as "anglePhotos", model_3d_url as "model3dUrl", visual_fingerprint as "visualFingerprint"
       FROM artifacts;
     `);
     for (const row of pgRes.rows) {
@@ -485,6 +619,7 @@ async function loadUnifiedCatalog(): Promise<CatalogRecord[]> {
         thumbnailUrl: row.thumbnailUrl || '',
         originalPhotoUrl: row.originalPhotoUrl || '',
         images: parseJsonField<string[]>(row.images, []),
+        anglePhotos: parseJsonField<Array<{ url?: string; label?: string }>>(row.anglePhotos, []),
         model3dUrl: row.model3dUrl || '',
         visualFingerprint: parseJsonField<Partial<ArtifactVisualFingerprint>>(row.visualFingerprint, {})
       });
@@ -496,7 +631,7 @@ async function loadUnifiedCatalog(): Promise<CatalogRecord[]> {
   try {
     const mongoDocs = await ArtifactModel.find({}, {
       id: 1, code: 1, name: 1, period: 1, category: 1, roomCode: 1,
-      thumbnailUrl: 1, originalPhotoUrl: 1, images: 1, model3dUrl: 1, visualFingerprint: 1
+      thumbnailUrl: 1, originalPhotoUrl: 1, images: 1, anglePhotos: 1, model3dUrl: 1, visualFingerprint: 1
     }).lean();
     for (const doc of mongoDocs as any[]) {
       const codeKey = String(doc.code || doc.id || doc._id).toUpperCase();
@@ -515,6 +650,7 @@ async function loadUnifiedCatalog(): Promise<CatalogRecord[]> {
           thumbnailUrl: doc.thumbnailUrl || '',
           originalPhotoUrl: doc.originalPhotoUrl || '',
           images: Array.isArray(doc.images) ? doc.images : [],
+          anglePhotos: Array.isArray(doc.anglePhotos) ? doc.anglePhotos : [],
           model3dUrl: doc.model3dUrl || '',
           visualFingerprint: mongoFp || {}
         });
@@ -544,12 +680,34 @@ async function saveFingerprintToDatabases(artifactId: string, code: string, fp: 
   } catch {}
 }
 
-export async function indexArtifactVisualFingerprint(artifactId: string, code: string, imageUrl: string): Promise<ArtifactVisualFingerprint | null> {
+export async function indexArtifactVisualFingerprint(
+  artifactId: string,
+  code: string,
+  imageUrl: string,
+  extraImageUrls: string[] = []
+): Promise<ArtifactVisualFingerprint | null> {
   if (!imageUrl) return null;
   try {
-    const fp = await extractVisualFingerprint(imageUrl);
-    await saveFingerprintToDatabases(artifactId, code, fp);
-    return fp;
+    const fp = await extractVisualFingerprint(imageUrl, false);
+    const cleanExtras = collectArtifactExtraImageUrls({ images: extraImageUrls }, imageUrl);
+    if (cleanExtras.length > 0) {
+      const extraFps: ArtifactVisualFingerprint[] = [];
+      for (const extraUrl of cleanExtras) {
+        try {
+          const efp = await extractVisualFingerprint(extraUrl, false);
+          if (efp.sha256 || efp.clipEmbedding?.length) {
+            const { timingMs: _t, ...cleanExtra } = efp;
+            extraFps.push(cleanExtra);
+          }
+        } catch {}
+      }
+      if (extraFps.length > 0) {
+        fp.additionalFingerprints = extraFps;
+      }
+    }
+    const { timingMs: _t, variantProbes: _vp, ...fpToSave } = fp;
+    await saveFingerprintToDatabases(artifactId, code, fpToSave);
+    return fpToSave;
   } catch (err: any) {
     console.warn(`[VisualDedup] Không thể tạo fingerprint cho ${code || artifactId}:`, err.message);
     return null;
@@ -580,7 +738,11 @@ export async function runFingerprintBackfill(maxItems = 100): Promise<{
     for (const art of catalog) {
       const hasClip = Array.isArray(art.visualFingerprint?.clipEmbedding) && art.visualFingerprint!.clipEmbedding!.length > 0;
       const primaryUrl = pickPrimaryImageUrl(art);
-      if (hasClip && art.visualFingerprint?.sourceImageUrl === primaryUrl) {
+      const extraUrls = collectArtifactExtraImageUrls(art, primaryUrl);
+      const savedExtraCount = Array.isArray(art.visualFingerprint?.additionalFingerprints)
+        ? art.visualFingerprint!.additionalFingerprints!.length
+        : 0;
+      if (hasClip && art.visualFingerprint?.sourceImageUrl === primaryUrl && savedExtraCount >= extraUrls.length) {
         alreadyIndexed++;
         continue;
       }
@@ -593,7 +755,7 @@ export async function runFingerprintBackfill(maxItems = 100): Promise<{
         failed++;
         continue;
       }
-      const fp = await indexArtifactVisualFingerprint(art.id, art.code, primaryUrl);
+      const fp = await indexArtifactVisualFingerprint(art.id, art.code, primaryUrl, extraUrls);
       if (fp) newlyIndexed++;
       else failed++;
     }
@@ -633,7 +795,7 @@ export async function detectDuplicateArtifact(
   options?: { excludeArtifactId?: string; syncMissingLimit?: number }
 ): Promise<DuplicateCheckResult> {
   const t0 = Date.now();
-  const probeFp = await extractVisualFingerprint(imageUrl);
+  const probeFp = await extractVisualFingerprint(imageUrl, true);
   const catalog = await loadUnifiedCatalog();
 
   const excludeNorm = (options?.excludeArtifactId || '').trim().toLowerCase();
@@ -649,7 +811,8 @@ export async function detectDuplicateArtifact(
     if (!hasClip && syncedNow < syncLimit) {
       const artImg = pickPrimaryImageUrl(art);
       if (artImg) {
-        const fp = await indexArtifactVisualFingerprint(art.id, art.code, artImg);
+        const extras = collectArtifactExtraImageUrls(art, artImg);
+        const fp = await indexArtifactVisualFingerprint(art.id, art.code, artImg, extras);
         if (fp) {
           art.visualFingerprint = fp;
           syncedNow++;
@@ -674,12 +837,12 @@ export async function detectDuplicateArtifact(
       continue;
     }
     const targetFp = art.visualFingerprint as ArtifactVisualFingerprint | undefined;
-    if (!targetFp || !Array.isArray(targetFp.clipEmbedding) || targetFp.clipEmbedding.length === 0) {
+    if (!targetFp || (!targetFp.sha256 && (!Array.isArray(targetFp.clipEmbedding) || targetFp.clipEmbedding.length === 0))) {
       continue;
     }
     indexedCount++;
 
-    const evalRes = evaluateFingerprintMatch(probeFp, targetFp);
+    const evalRes = evaluateFingerprintWithVariantsAndAngles(probeFp, targetFp);
     if (evalRes && evalRes.matched) {
       matches.push({
         artifactId: art.id,

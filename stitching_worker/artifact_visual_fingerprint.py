@@ -194,7 +194,7 @@ def compute_clip_embedding(pil_rgb: Image.Image) -> List[float]:
     return [round(float(x), 6) for x in vec]
 
 
-def extract_fingerprint(file_path: str) -> Dict[str, Any]:
+def extract_fingerprint(file_path: str, include_probe_variants: bool = False) -> Dict[str, Any]:
     t0 = time.time()
     if not file_path or not os.path.exists(file_path):
         raise FileNotFoundError(f"Không tìm thấy tệp ảnh: {file_path}")
@@ -206,7 +206,7 @@ def extract_fingerprint(file_path: str) -> Dict[str, Any]:
     hsv_hist = compute_hsv_histogram(subject_rgb, fg_mask)
     clip_embedding = compute_clip_embedding(subject_rgb)
 
-    return {
+    result: Dict[str, Any] = {
         "success": True,
         "sha256": sha256,
         "dhash": dhash,
@@ -218,10 +218,37 @@ def extract_fingerprint(file_path: str) -> Dict[str, Any]:
         "timingMs": int(round((time.time() - t0) * 1000)),
     }
 
+    # Sinh thêm biến thể lật ngang & xoay 90/180/270 độ khi kiểm tra ảnh mới để chống lách bằng xoay/lật ảnh
+    if include_probe_variants:
+        variants: List[Dict[str, Any]] = []
+        mirrored = ImageOps.mirror(subject_rgb)
+        variants.append({
+            "transform": "mirror",
+            "dhash": compute_dhash_hex(mirrored),
+            "phash": compute_phash_hex(mirrored),
+            "clipEmbedding": compute_clip_embedding(mirrored),
+        })
+        for deg, rot_img in (
+            ("rot90", subject_rgb.rotate(90, expand=True)),
+            ("rot180", subject_rgb.rotate(180, expand=True)),
+            ("rot270", subject_rgb.rotate(270, expand=True)),
+        ):
+            variants.append({
+                "transform": deg,
+                "dhash": compute_dhash_hex(rot_img),
+                "phash": compute_phash_hex(rot_img),
+                "clipEmbedding": compute_clip_embedding(rot_img),
+            })
+        result["variantProbes"] = variants
+        result["timingMs"] = int(round((time.time() - t0) * 1000))
+
+    return result
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Artifact 4.0 AI Visual Fingerprint Extractor")
     parser.add_argument("--image", type=str, help="Đường dẫn tệp ảnh đơn lẻ cần trích xuất")
+    parser.add_argument("--probe", action="store_true", help="Sinh thêm biến thể lật/xoay để kiểm tra trùng ảnh")
     parser.add_argument("--batch", type=str, help="Đường dẫn tệp JSON chứa mảng {id, path} cần xử lý hàng loạt")
     parser.add_argument("--serve", action="store_true", help="Chạy chế độ daemon đọc từng dòng JSON qua stdin/stdout")
     args = parser.parse_args()
@@ -243,9 +270,10 @@ def main() -> None:
                 req = json.loads(line)
                 req_id = req.get("reqId")
                 img_path = str(req.get("path", ""))
+                probe_mode = bool(req.get("probe", False))
                 if not img_path:
                     raise ValueError("Missing path")
-                res = extract_fingerprint(img_path)
+                res = extract_fingerprint(img_path, include_probe_variants=probe_mode)
                 res["reqId"] = req_id
                 print(json.dumps(res, ensure_ascii=False), flush=True)
             except Exception as exc:
@@ -275,7 +303,7 @@ def main() -> None:
 
     if args.image:
         try:
-            res = extract_fingerprint(args.image)
+            res = extract_fingerprint(args.image, include_probe_variants=bool(args.probe))
             print(json.dumps(res, ensure_ascii=False))
         except Exception as exc:
             print(json.dumps({"success": False, "error": str(exc)}, ensure_ascii=False))

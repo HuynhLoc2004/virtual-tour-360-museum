@@ -20,6 +20,7 @@ export interface IArtifactVisualFingerprint {
   isolatedForeground?: boolean;
   sourceImageUrl?: string;
   updatedAt?: Date;
+  additionalFingerprints?: IArtifactVisualFingerprint[];
 }
 
 export interface IArtifactMetadata {

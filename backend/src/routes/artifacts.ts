@@ -14,6 +14,7 @@ import { getTripoSRUrl, setTripoSRUrl, pingTripoSR } from '../services/triposrCl
 import { pgPool, logAudit } from '../db/postgres.js';
 import { pgUpsertArtifact, pgDeleteArtifact } from '../db/syncEngine.js';
 import {
+  collectArtifactExtraImageUrls,
   detectDuplicateArtifact,
   indexArtifactVisualFingerprint,
   runFingerprintBackfill
@@ -501,7 +502,10 @@ artifactsRouter.post('/', async (req: Request, res: Response) => {
     if (primaryImg) {
       try {
         const dupRes = await detectDuplicateArtifact(primaryImg);
-        computedFingerprint = dupRes.probeFingerprint;
+        if (dupRes.probeFingerprint) {
+          const { variantProbes: _vp, ...cleanFp } = dupRes.probeFingerprint;
+          computedFingerprint = cleanFp;
+        }
         if (dupRes.hasDuplicate && forceCreateDuplicate !== true) {
           const { probeFingerprint: _omit, ...publicResult } = dupRes;
           const topMatch = dupRes.matches[0];
@@ -566,8 +570,14 @@ artifactsRouter.post('/', async (req: Request, res: Response) => {
       }
     });
 
-    if (primaryImg && !computedFingerprint?.clipEmbedding?.length) {
-      indexArtifactVisualFingerprint(created.id, created.code, primaryImg).catch(() => {});
+    const extraUrls = primaryImg
+      ? collectArtifactExtraImageUrls(
+          { originalPhotoUrl, images, thumbnailUrl, anglePhotos },
+          primaryImg
+        )
+      : [];
+    if (primaryImg && (!computedFingerprint?.clipEmbedding?.length || extraUrls.length > 0)) {
+      indexArtifactVisualFingerprint(created.id, created.code, primaryImg, extraUrls).catch(() => {});
     }
 
     // Xóa cache danh sách để phản ánh dữ liệu mới lập tức
@@ -644,9 +654,42 @@ artifactsRouter.put('/:id', async (req: Request, res: Response) => {
       }
     }
 
+    const forceUpdateDuplicate = Boolean(req.body.forceCreateDuplicate);
     delete req.body.visualFingerprint;
     delete req.body.forceCreateDuplicate;
-    const hadImageChange = Boolean(req.body.images || req.body.originalPhotoUrl || req.body.thumbnailUrl);
+    const hadImageChange = Boolean(req.body.images || req.body.originalPhotoUrl || req.body.thumbnailUrl || req.body.anglePhotos);
+
+    // Nếu thay đổi ảnh chính khi cập nhật, kiểm tra chống trùng với các hiện vật KHÁC trong kho
+    if (hadImageChange && !forceUpdateDuplicate) {
+      const candidateImg =
+        (typeof req.body.originalPhotoUrl === 'string' && !req.body.originalPhotoUrl.includes('isolated_') && req.body.originalPhotoUrl) ||
+        (Array.isArray(req.body.images) && req.body.images[0]) ||
+        (typeof req.body.thumbnailUrl === 'string' && !req.body.thumbnailUrl.includes('isolated_') && req.body.thumbnailUrl) ||
+        '';
+      if (candidateImg) {
+        const prevDoc = await ArtifactModel.findOne(query, { originalPhotoUrl: 1, images: 1, thumbnailUrl: 1 }).lean();
+        const prevPrimary = prevDoc ? ((prevDoc as any).originalPhotoUrl || (prevDoc as any).images?.[0] || (prevDoc as any).thumbnailUrl || '') : '';
+        if (candidateImg !== prevPrimary) {
+          try {
+            const dupRes = await detectDuplicateArtifact(candidateImg, { excludeArtifactId: id });
+            if (dupRes.hasDuplicate) {
+              const { probeFingerprint: _omit, ...publicResult } = dupRes;
+              const topMatch = dupRes.matches[0];
+              return res.status(409).json({
+                success: false,
+                duplicateDetected: true,
+                message: topMatch
+                  ? `Ảnh mới trùng khớp ${topMatch.similarityPct}% với hiện vật khác "${topMatch.name}" (${topMatch.code})!`
+                  : 'Ảnh cập nhật trùng với hiện vật khác đã tồn tại!',
+                data: publicResult
+              });
+            }
+          } catch (updDedupErr: any) {
+            console.warn('[Artifact Update Dedup Warning]:', updDedupErr?.message || updDedupErr);
+          }
+        }
+      }
+    }
 
     let updated = await ArtifactModel.findOneAndUpdate(query, { $set: req.body }, { returnDocument: 'after' });
 
@@ -701,7 +744,8 @@ artifactsRouter.put('/:id', async (req: Request, res: Response) => {
     if (hadImageChange) {
       const nextPrimary = normalizedResult.originalPhotoUrl || normalizedResult.images?.[0] || normalizedResult.thumbnailUrl;
       if (nextPrimary) {
-        indexArtifactVisualFingerprint(normalizedResult.id, normalizedResult.code, nextPrimary).catch(() => {});
+        const nextExtras = collectArtifactExtraImageUrls(normalizedResult, nextPrimary);
+        indexArtifactVisualFingerprint(normalizedResult.id, normalizedResult.code, nextPrimary, nextExtras).catch(() => {});
       }
     }
     broadcastRealtimeEvent('artifacts_updated', { action: 'update', artifact: normalizedResult });

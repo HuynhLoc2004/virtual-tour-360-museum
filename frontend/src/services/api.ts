@@ -711,15 +711,14 @@ export const api = {
     return { ...json.data, id: String(json.data.id || json.data._id || '') };
   },
 
-  async createArtifact(artifact: Partial<Artifact> & { forceCreateDuplicate?: boolean }): Promise<Artifact> {
-    const res = await fetch(`${API_BASE}/artifacts`, {
-      method: 'POST',
-      headers: getAuthHeaders(true),
-      body: JSON.stringify(artifact)
-    });
-    const json = await safeJson(res, 'Lỗi kết nối khi tạo hiện vật mới');
+  async _parseArtifactMutationResponse(
+    res: Response,
+    networkErrorMsg: string,
+    fallbackErrorMsg: string
+  ): Promise<Artifact> {
+    const json = await safeJson(res, networkErrorMsg);
     if (!json.success) {
-      const err: any = new Error(json.message || 'Lỗi tạo hiện vật mới');
+      const err: any = new Error(json.message || fallbackErrorMsg);
       if (json.duplicateDetected && json.data) {
         err.duplicateDetected = true;
         err.duplicateResult = json.data;
@@ -727,6 +726,15 @@ export const api = {
       throw err;
     }
     return { ...json.data, id: String(json.data.id || json.data._id || '') };
+  },
+
+  async createArtifact(artifact: Partial<Artifact> & { forceCreateDuplicate?: boolean }): Promise<Artifact> {
+    const res = await fetch(`${API_BASE}/artifacts`, {
+      method: 'POST',
+      headers: getAuthHeaders(true),
+      body: JSON.stringify(artifact)
+    });
+    return api._parseArtifactMutationResponse(res, 'Lỗi kết nối khi tạo hiện vật mới', 'Lỗi tạo hiện vật mới');
   },
 
   async checkArtifactDuplicate(imageUrl: string, excludeArtifactId?: string): Promise<import('../types').ArtifactDuplicateCheckResult> {
@@ -750,15 +758,13 @@ export const api = {
     return json.data;
   },
 
-  async updateArtifact(id: string, patch: Partial<Artifact>): Promise<Artifact> {
+  async updateArtifact(id: string, patch: Partial<Artifact> & { forceCreateDuplicate?: boolean }): Promise<Artifact> {
     const res = await fetch(`${API_BASE}/artifacts/${id}`, {
       method: 'PUT',
       headers: getAuthHeaders(true),
       body: JSON.stringify(patch)
     });
-    const json = await safeJson(res, 'Lỗi kết nối khi cập nhật hiện vật');
-    if (!json.success) throw new Error(json.message || 'Lỗi cập nhật hiện vật');
-    return { ...json.data, id: String(json.data.id || json.data._id || '') };
+    return api._parseArtifactMutationResponse(res, 'Lỗi kết nối khi cập nhật hiện vật', 'Lỗi cập nhật hiện vật');
   },
 
   async deleteArtifact(id: string): Promise<void> {
