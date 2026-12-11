@@ -919,6 +919,14 @@ export async function detectDuplicateArtifact(
   const topMatches = matches.slice(0, 3);
   const hasDuplicate = topMatches.some((m) => m.matchLevel === 'exact' || m.matchLevel === 'high');
   const hasSimilar = topMatches.length > 0;
+  const elapsedMs = Date.now() - t0;
+  const top = topMatches[0];
+  console.log(
+    `[VisualDedup] Scan ${elapsedMs}ms (${indexedCount}/${catalog.length} artifacts, CLIP=${probeFp.embeddingDim}D, Rembg=${Boolean(probeFp.isolatedForeground)}, dHash=${probeFp.dhash}): ` +
+      (top
+        ? `MATCH=${top.matchLevel.toUpperCase()} ${top.similarityPct}% -> ${top.code} "${top.name}" (CLIP=${top.metrics.clipPct}%, dHash=${top.metrics.dhashPct}%, pHash=${top.metrics.phashPct}%, HSV=${top.metrics.hsvPct}%, SHA256=${top.metrics.sha256Match})`
+        : 'CLEAN (No duplicate)')
+  );
 
   return {
     checked: true,
@@ -926,7 +934,7 @@ export async function detectDuplicateArtifact(
     hasSimilar,
     totalCatalogCount: catalog.length,
     indexedCatalogCount: indexedCount,
-    timingMs: Date.now() - t0,
+    timingMs: elapsedMs,
     fingerprintSummary: {
       sha256Short: probeFp.sha256.slice(0, 12),
       dhash: probeFp.dhash,

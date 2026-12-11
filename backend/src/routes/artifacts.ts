@@ -524,6 +524,9 @@ artifactsRouter.post('/', async (req: Request, res: Response) => {
         if (dupRes.hasDuplicate && forceCreateDuplicate !== true) {
           const { probeFingerprint: _omit, ...publicResult } = dupRes;
           const topMatch = dupRes.matches[0];
+          console.warn(
+            `[VisualDedup] BLOCKED POST /api/artifacts (409) code=${cleanCode}: trùng ${topMatch?.similarityPct ?? '?'}% với ${topMatch?.code ?? '?'}`
+          );
           return res.status(409).json({
             success: false,
             duplicateDetected: true,
@@ -591,6 +594,9 @@ artifactsRouter.post('/', async (req: Request, res: Response) => {
           primaryImg
         )
       : [];
+    console.log(
+      `[VisualDedup] SAVED POST /api/artifacts code=${created.code}: CLIP=${computedFingerprint?.embeddingDim || 0}D, extraAngles=${extraUrls.length}, forceOverride=${Boolean(forceCreateDuplicate)}`
+    );
     if (primaryImg && (!computedFingerprint?.clipEmbedding?.length || extraUrls.length > 0)) {
       indexArtifactVisualFingerprint(created.id, created.code, primaryImg, extraUrls).catch(() => {});
     }
@@ -690,6 +696,9 @@ artifactsRouter.put('/:id', async (req: Request, res: Response) => {
             if (dupRes.hasDuplicate) {
               const { probeFingerprint: _omit, ...publicResult } = dupRes;
               const topMatch = dupRes.matches[0];
+              console.warn(
+                `[VisualDedup] BLOCKED PUT /api/artifacts/${id} (409): ảnh mới trùng ${topMatch?.similarityPct ?? '?'}% với ${topMatch?.code ?? '?'}`
+              );
               return res.status(409).json({
                 success: false,
                 duplicateDetected: true,
