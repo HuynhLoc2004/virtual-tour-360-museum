@@ -917,7 +917,14 @@ export async function detectDuplicateArtifact(
   }
 
   matches.sort((a, b) => b.similarityPct - a.similarityPct);
-  const topMatches = matches.slice(0, 3);
+  const exactMatches = matches.filter((m) => m.matchLevel === 'exact');
+  const highMatches = matches.filter((m) => m.matchLevel === 'high');
+  const topMatches =
+    exactMatches.length > 0
+      ? exactMatches.slice(0, 2)
+      : highMatches.length > 0
+        ? highMatches.slice(0, 2)
+        : matches.filter((m) => m.similarityPct >= 87.5).slice(0, 2);
   const hasDuplicate = topMatches.some((m) => m.matchLevel === 'exact' || m.matchLevel === 'high');
   const hasSimilar = topMatches.length > 0;
   const elapsedMs = Date.now() - t0;
