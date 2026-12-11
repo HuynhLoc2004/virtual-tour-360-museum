@@ -175,6 +175,7 @@ export async function initPostgresTables(): Promise<boolean> {
           processing_error TEXT,
           model_metadata JSONB DEFAULT '{}',
           translations JSONB DEFAULT '{}',
+          visual_fingerprint JSONB DEFAULT '{}',
           order_index INT DEFAULT 0,
           created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
           updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
@@ -447,6 +448,7 @@ export async function initPostgresTables(): Promise<boolean> {
         ALTER TABLE artifacts ADD COLUMN IF NOT EXISTS mongo_id VARCHAR(64);
         ALTER TABLE artifacts ADD COLUMN IF NOT EXISTS original_photo_url TEXT;
         ALTER TABLE artifacts ADD COLUMN IF NOT EXISTS angle_photos JSONB DEFAULT '[]';
+        ALTER TABLE artifacts ADD COLUMN IF NOT EXISTS visual_fingerprint JSONB DEFAULT '{}';
         ALTER TABLE floor_plans ADD COLUMN IF NOT EXISTS mongo_id VARCHAR(64);
         ALTER TABLE floor_plan_nodes ADD COLUMN IF NOT EXISTS mongo_id VARCHAR(64);
         ALTER TABLE system_branding ADD COLUMN IF NOT EXISTS mongo_id VARCHAR(64);

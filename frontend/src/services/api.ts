@@ -711,15 +711,43 @@ export const api = {
     return { ...json.data, id: String(json.data.id || json.data._id || '') };
   },
 
-  async createArtifact(artifact: Partial<Artifact>): Promise<Artifact> {
+  async createArtifact(artifact: Partial<Artifact> & { forceCreateDuplicate?: boolean }): Promise<Artifact> {
     const res = await fetch(`${API_BASE}/artifacts`, {
       method: 'POST',
       headers: getAuthHeaders(true),
       body: JSON.stringify(artifact)
     });
     const json = await safeJson(res, 'Lỗi kết nối khi tạo hiện vật mới');
-    if (!json.success) throw new Error(json.message || 'Lỗi tạo hiện vật mới');
+    if (!json.success) {
+      const err: any = new Error(json.message || 'Lỗi tạo hiện vật mới');
+      if (json.duplicateDetected && json.data) {
+        err.duplicateDetected = true;
+        err.duplicateResult = json.data;
+      }
+      throw err;
+    }
     return { ...json.data, id: String(json.data.id || json.data._id || '') };
+  },
+
+  async checkArtifactDuplicate(imageUrl: string, excludeArtifactId?: string): Promise<import('../types').ArtifactDuplicateCheckResult> {
+    const res = await fetch(`${API_BASE}/artifacts/check-duplicate`, {
+      method: 'POST',
+      headers: getAuthHeaders(true),
+      body: JSON.stringify({ imageUrl, excludeArtifactId })
+    });
+    const json = await safeJson(res, 'Lỗi kết nối khi kiểm tra trùng lặp hình ảnh AI');
+    if (!json.success) throw new Error(json.message || 'Lỗi kiểm tra trùng lặp hình ảnh AI');
+    return json.data;
+  },
+
+  async reindexArtifactFingerprints(): Promise<{ total: number; alreadyIndexed: number; newlyIndexed: number; failed: number }> {
+    const res = await fetch(`${API_BASE}/artifacts/reindex-fingerprints`, {
+      method: 'POST',
+      headers: getAuthHeaders(true)
+    });
+    const json = await safeJson(res, 'Lỗi đồng bộ vector ảnh');
+    if (!json.success) throw new Error(json.message || 'Lỗi đồng bộ vector ảnh');
+    return json.data;
   },
 
   async updateArtifact(id: string, patch: Partial<Artifact>): Promise<Artifact> {
