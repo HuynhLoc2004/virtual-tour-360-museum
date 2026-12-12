@@ -26,12 +26,28 @@ export const ClientFooter: React.FC<ClientFooterProps> = ({ onNavigatePage }) =>
       onNavigatePage(page);
     }
     if (hashTarget) {
-      setTimeout(() => {
+      let attempts = 0;
+      const tryScroll = () => {
         const el = document.getElementById(hashTarget);
-        if (el) el.scrollIntoView({ behavior: 'smooth' });
-      }, 100);
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          return;
+        }
+        attempts += 1;
+        if (attempts < 12) {
+          setTimeout(tryScroll, 80);
+        }
+      };
+      setTimeout(tryScroll, 120);
     }
   };
+
+  const safeGoogleMapsUrl =
+    branding.guideGoogleMapsUrl && /^https?:\/\//i.test(branding.guideGoogleMapsUrl.trim())
+      ? branding.guideGoogleMapsUrl.trim()
+      : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
+          branding.address || 'Bảo tàng Lịch sử TP. Hồ Chí Minh'
+        )}`;
 
   // Đồng bộ danh mục liên kết động từ cấu hình Menu của Admin CMS (nếu có)
   const dynamicMenuItems = (branding.headerMenuItems || []).filter((item) => item.active !== false);
@@ -193,7 +209,7 @@ export const ClientFooter: React.FC<ClientFooterProps> = ({ onNavigatePage }) =>
                   className="client-footer-link"
                   onClick={(e) => {
                     e.preventDefault();
-                    handleNav('guide', 'guide');
+                    handleNav('guide');
                   }}
                 >
                   {t('guide.hoursAndTickets', 'Thời gian mở cửa & Biểu phí')}
@@ -201,9 +217,7 @@ export const ClientFooter: React.FC<ClientFooterProps> = ({ onNavigatePage }) =>
               </li>
               <li>
                 <a
-                  href={branding.guideGoogleMapsUrl || `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
-                    branding.address || 'Bảo tàng Lịch sử TP. Hồ Chí Minh'
-                  )}`}
+                  href={safeGoogleMapsUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="client-footer-link"
