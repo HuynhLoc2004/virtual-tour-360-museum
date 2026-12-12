@@ -71,6 +71,29 @@ export const AdminPanoramaStudio: React.FC<AdminPanoramaStudioProps> = ({
   const [showUrlInput, setShowUrlInput] = useState(false);
   const [isMobilePanelOpen, setIsMobilePanelOpen] = useState(false);
 
+  // Multi-Scene trong cùng 1 phòng
+  const roomScenes = useMemo(
+    () => (Array.isArray(currentRoom.scenes) && currentRoom.scenes.length > 0 ? currentRoom.scenes : []),
+    [currentRoom.scenes]
+  );
+  const [activeSceneId, setActiveSceneId] = useState<string>(roomScenes[0]?.id || '');
+
+  useEffect(() => {
+    setActiveSceneId(roomScenes[0]?.id || '');
+    setPanoInputUrl(currentRoom.panoramaUrl);
+  }, [currentRoom.id]);
+
+  const activeScene = useMemo(() => {
+    if (roomScenes.length === 0) return null;
+    return roomScenes.find((s) => s.id === activeSceneId) || roomScenes[0];
+  }, [roomScenes, activeSceneId]);
+
+  const displayedPanoramaUrl = activeScene?.panoramaUrl || currentRoom.panoramaUrl;
+  const displayedHotspots = useMemo(
+    () => (activeScene ? activeScene.hotspots || [] : currentRoom.hotspots || []),
+    [activeScene, currentRoom.hotspots]
+  );
+
   // Danh mục ngôn ngữ đang Active trong hệ thống
   const [activeLanguages, setActiveLanguages] = useState<any[]>([]);
 
@@ -93,12 +116,12 @@ export const AdminPanoramaStudio: React.FC<AdminPanoramaStudioProps> = ({
   // Lọc triệt để trùng lặp hotspots theo ID để đảm bảo giao diện luôn hiển thị chính xác 100%
   const uniqueHotspots = useMemo(() => {
     const seen = new Set<string>();
-    return (currentRoom.hotspots || []).filter((h) => {
+    return displayedHotspots.filter((h) => {
       if (!h.id || seen.has(h.id)) return false;
       seen.add(h.id);
       return true;
     });
-  }, [currentRoom.hotspots]);
+  }, [displayedHotspots]);
 
   // Helper kiểm tra đường dẫn file âm thanh thật (.mp3, .ogg, .wav hoặc chứa /uploads/audio/)
   const isAudioFileUrl = (url?: string): boolean => {
@@ -242,12 +265,25 @@ export const AdminPanoramaStudio: React.FC<AdminPanoramaStudioProps> = ({
   // Save new hotspot
   const handleSaveHotspot = async (hotspotData: Omit<Hotspot, 'id'>) => {
     try {
-      const created = await api.addHotspot(currentRoom.id, hotspotData);
-      const updatedRoom: MuseumRoom = {
-        ...currentRoom,
-        hotspots: [...(currentRoom.hotspots || []), created]
-      };
-      onRoomUpdated(updatedRoom);
+      if (activeScene && roomScenes.length > 0) {
+        const newHs: Hotspot = { ...hotspotData, id: `hs_${Date.now()}_${Math.random().toString(36).slice(2, 6)}` };
+        const updatedScenes = roomScenes.map((s) =>
+          s.id === activeScene.id ? { ...s, hotspots: [...(s.hotspots || []), newHs] } : s
+        );
+        const isFirstScene = roomScenes[0]?.id === activeScene.id;
+        const updatedRoom = await api.updateRoom(currentRoom.id, {
+          scenes: updatedScenes,
+          ...(isFirstScene ? { hotspots: updatedScenes[0].hotspots } : {})
+        });
+        onRoomUpdated(updatedRoom);
+      } else {
+        const created = await api.addHotspot(currentRoom.id, hotspotData);
+        const updatedRoom: MuseumRoom = {
+          ...currentRoom,
+          hotspots: [...(currentRoom.hotspots || []), created]
+        };
+        onRoomUpdated(updatedRoom);
+      }
       setPendingCoords(null);
       setIsPinMode(false);
       showToast('Đã lưu điểm liên kết thành công', 'success');
@@ -267,12 +303,24 @@ export const AdminPanoramaStudio: React.FC<AdminPanoramaStudioProps> = ({
     const targetId = deletingHotspot.id;
     setDeletingHotspot(null);
     try {
-      await api.deleteHotspot(currentRoom.id, targetId);
-      const updatedRoom: MuseumRoom = {
-        ...currentRoom,
-        hotspots: (currentRoom.hotspots || []).filter((h) => h.id !== targetId)
-      };
-      onRoomUpdated(updatedRoom);
+      if (activeScene && roomScenes.length > 0) {
+        const updatedScenes = roomScenes.map((s) =>
+          s.id === activeScene.id ? { ...s, hotspots: (s.hotspots || []).filter((h) => h.id !== targetId) } : s
+        );
+        const isFirstScene = roomScenes[0]?.id === activeScene.id;
+        const updatedRoom = await api.updateRoom(currentRoom.id, {
+          scenes: updatedScenes,
+          ...(isFirstScene ? { hotspots: updatedScenes[0].hotspots } : {})
+        });
+        onRoomUpdated(updatedRoom);
+      } else {
+        await api.deleteHotspot(currentRoom.id, targetId);
+        const updatedRoom: MuseumRoom = {
+          ...currentRoom,
+          hotspots: (currentRoom.hotspots || []).filter((h) => h.id !== targetId)
+        };
+        onRoomUpdated(updatedRoom);
+      }
       showToast('Đã xóa điểm liên kết khỏi cơ sở dữ liệu thành công', 'success');
     } catch (err: any) {
       showToast(err.message || 'Lỗi khi xóa điểm liên kết', 'error');
@@ -295,6 +343,18 @@ export const AdminPanoramaStudio: React.FC<AdminPanoramaStudioProps> = ({
   const handleHotspotClick = (hs: Hotspot) => {
     // Nếu đang ở chế độ cắm điểm mới, hoàn toàn bỏ qua không kích hoạt hotspot cũ
     if (isPinMode) return;
+
+    if (hs.type === 'navigation' && hs.targetSceneId) {
+      const targetSc = roomScenes.find((s) => s.id === hs.targetSceneId);
+      setTransitionText(targetSc ? targetSc.name : 'góc đứng tiếp theo');
+      setIsTransitioning(true);
+      setFocusCoords({ pitch: hs.pitch, yaw: hs.yaw, timestamp: Date.now() });
+      setTimeout(() => {
+        setActiveSceneId(hs.targetSceneId!);
+        setTimeout(() => setIsTransitioning(false), 380);
+      }, 280);
+      return;
+    }
 
     if (hs.type === 'navigation' && hs.targetRoomId) {
       const target = allRooms.find((r) => r.id === hs.targetRoomId || String(r.id) === String(hs.targetRoomId));
@@ -381,7 +441,7 @@ export const AdminPanoramaStudio: React.FC<AdminPanoramaStudioProps> = ({
   };
 
   // Map museum room hotspots to Pannellum format
-  const pannellumHotspots: PannellumHotSpot[] = (currentRoom.hotspots || []).map((h) => ({
+  const pannellumHotspots: PannellumHotSpot[] = displayedHotspots.map((h) => ({
     pitch: h.pitch,
     yaw: h.yaw,
     type: 'info',
@@ -393,31 +453,78 @@ export const AdminPanoramaStudio: React.FC<AdminPanoramaStudioProps> = ({
     <div className="studio-container">
       {/* 360 Viewport Area */}
       <div className="studio-viewport-area" style={{ position: 'relative' }}>
-        {currentRoom.panoramaUrl &&
-        (currentRoom.panoramaUrl.endsWith('.mp4') ||
-          currentRoom.panoramaUrl.endsWith('.webm') ||
-          currentRoom.panoramaUrl.endsWith('.mov') ||
-          currentRoom.panoramaUrl.includes('/video/upload/') ||
+        {/* Thanh chuyển góc đứng Multi-Scene khi phòng có >= 2 điểm đứng */}
+        {roomScenes.length > 1 && (
+          <div
+            style={{
+              position: 'absolute',
+              top: 14,
+              left: '50%',
+              transform: 'translateX(-50%)',
+              zIndex: 25,
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
+              background: 'rgba(18, 16, 14, 0.88)',
+              border: '1px solid rgba(212, 168, 106, 0.35)',
+              padding: '5px 8px',
+              borderRadius: 999,
+              backdropFilter: 'blur(8px)',
+              maxWidth: '90%',
+              overflowX: 'auto'
+            }}
+          >
+            {roomScenes.map((sc, idx) => {
+              const isAct = sc.id === (activeScene?.id || roomScenes[0].id);
+              return (
+                <button
+                  key={sc.id}
+                  type="button"
+                  onClick={() => setActiveSceneId(sc.id)}
+                  style={{
+                    padding: '4px 10px',
+                    borderRadius: 999,
+                    border: 'none',
+                    cursor: 'pointer',
+                    fontSize: 11.5,
+                    fontWeight: 600,
+                    whiteSpace: 'nowrap',
+                    background: isAct ? 'var(--accent-gold, #D4A86A)' : 'transparent',
+                    color: isAct ? '#181410' : '#E5DFD5'
+                  }}
+                >
+                  {idx + 1}. {sc.name}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {displayedPanoramaUrl &&
+        (displayedPanoramaUrl.endsWith('.mp4') ||
+          displayedPanoramaUrl.endsWith('.webm') ||
+          displayedPanoramaUrl.endsWith('.mov') ||
+          displayedPanoramaUrl.includes('/video/upload/') ||
           (currentRoom as any).mediaType === 'video' ||
           (currentRoom as any).videoUrl) ? (
           <InteractiveVideoTourViewer
-            key={currentRoom.id}
-            videoUrl={(currentRoom as any).videoUrl || currentRoom.panoramaUrl}
+            key={`${currentRoom.id}:${activeScene?.id || 'main'}`}
+            videoUrl={(currentRoom as any).videoUrl || displayedPanoramaUrl}
             title={currentRoom.name}
-            hotspots={currentRoom.hotspots || []}
+            hotspots={displayedHotspots}
             allRooms={allRooms}
             onHotspotClick={handleHotspotClick}
             onNavigateRoom={(targetRoom) => onNavigateRoom(targetRoom.id)}
           />
         ) : (
           <Pannellum360Viewer
-            key={currentRoom.id}
-            panoramaUrl={currentRoom.panoramaUrl}
+            key={`${currentRoom.id}:${activeScene?.id || 'main'}`}
+            panoramaUrl={displayedPanoramaUrl}
             title=""
             autoStartLittlePlanet={false}
             hotspots={pannellumHotspots}
             onHotspotClick={(hs) => {
-              const origin = currentRoom.hotspots?.find(
+              const origin = displayedHotspots.find(
                 (h) => (h.targetRoomId && h.targetRoomId === hs.roomId) || h.title === hs.text
               );
               if (origin) handleHotspotClick(origin);
@@ -428,9 +535,9 @@ export const AdminPanoramaStudio: React.FC<AdminPanoramaStudioProps> = ({
             onTogglePinMode={() => setIsPinMode((prev) => !prev)}
             onCanvasPinClick={handleCanvasPinClick}
             onCaptureInitialView={handleCaptureInitialView}
-            initialPitch={currentRoom.initialView?.pitch ?? 0}
-            initialYaw={currentRoom.initialView?.yaw ?? 0}
-            initialHfov={currentRoom.initialView?.fov ?? 100}
+            initialPitch={activeScene?.initialView?.pitch ?? currentRoom.initialView?.pitch ?? 0}
+            initialYaw={activeScene?.initialView?.yaw ?? currentRoom.initialView?.yaw ?? 0}
+            initialHfov={activeScene?.initialView?.fov ?? (currentRoom.initialView?.fov ?? 100)}
           />
         )}
 
@@ -1026,6 +1133,7 @@ export const AdminPanoramaStudio: React.FC<AdminPanoramaStudioProps> = ({
         <HotspotModal
           currentRoom={currentRoom}
           allRooms={allRooms}
+          activeSceneId={activeScene?.id}
           coords={pendingCoords}
           onClose={() => setPendingCoords(null)}
           onSave={handleSaveHotspot}

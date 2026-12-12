@@ -79,6 +79,26 @@ export const ClientTourView: React.FC<ClientTourViewProps> = ({
   });
   const [active3DArtifact, setActive3DArtifact] = useState<Artifact | null>(null);
 
+  // Multi-Scene trong cùng 1 phòng (1 phòng lớn chứa nhiều điểm đứng nối nhau bằng mũi tên)
+  const roomScenes = React.useMemo(
+    () => (Array.isArray(currentRoom.scenes) && currentRoom.scenes.length > 0 ? currentRoom.scenes : []),
+    [currentRoom.scenes]
+  );
+  const [activeSceneId, setActiveSceneId] = useState<string>(roomScenes[0]?.id || '');
+
+  useEffect(() => {
+    setActiveSceneId(roomScenes[0]?.id || '');
+  }, [currentRoom.id]);
+
+  const activeScene = React.useMemo(() => {
+    if (roomScenes.length === 0) return null;
+    return roomScenes.find((s) => s.id === activeSceneId) || roomScenes[0];
+  }, [roomScenes, activeSceneId]);
+
+  const activePanoramaUrl = activeScene?.panoramaUrl || currentRoom.panoramaUrl;
+  const activeHotspots = activeScene ? activeScene.hotspots || [] : currentRoom.hotspots || [];
+  const activeInitialView = activeScene?.initialView || currentRoom.initialView;
+
   // Theo dõi thay đổi kích thước màn hình để responsive tối ưu
   useEffect(() => {
     const handleResize = () => {
@@ -344,6 +364,14 @@ export const ClientTourView: React.FC<ClientTourViewProps> = ({
   }, [active3DArtifact]);
 
   const handleHotspotClick = (hotspot: Hotspot) => {
+    if (hotspot.type === 'navigation' && hotspot.targetSceneId) {
+      const exists = roomScenes.some((s) => s.id === hotspot.targetSceneId);
+      if (exists) {
+        setSelectedHotspot(null);
+        setActiveSceneId(hotspot.targetSceneId);
+        return;
+      }
+    }
     if (hotspot.type === 'navigation' && hotspot.targetRoomId) {
       const target = allRooms.find((r) => r.id === hotspot.targetRoomId || r.code === hotspot.targetRoomId);
       if (target) {
@@ -392,7 +420,7 @@ export const ClientTourView: React.FC<ClientTourViewProps> = ({
   const description = localize(currentRoom, 'description', currentRoom.description || '');
 
   // Định dạng hotspots chuẩn cho trình chiếu Pannellum 360° đồng bộ với Admin Studio
-  const pannellumHotspots: PannellumHotSpot[] = (currentRoom.hotspots || []).map((h) => ({
+  const pannellumHotspots: PannellumHotSpot[] = activeHotspots.map((h) => ({
     pitch: h.pitch,
     yaw: h.yaw,
     type: (h.type === 'navigation' ? 'scene' : 'info') as 'scene' | 'info',
@@ -919,32 +947,32 @@ export const ClientTourView: React.FC<ClientTourViewProps> = ({
 
         {/* TRÌNH CHIẾU PANORAMA 360° HOẶC VIDEO TOUR */}
         <div style={{ position: 'absolute', inset: 0, zIndex: 1 }}>
-          {currentRoom.panoramaUrl &&
-          (currentRoom.panoramaUrl.endsWith('.mp4') ||
-            currentRoom.panoramaUrl.endsWith('.webm') ||
-            currentRoom.panoramaUrl.endsWith('.mov') ||
-            currentRoom.panoramaUrl.includes('/video/upload/') ||
+          {activePanoramaUrl &&
+          (activePanoramaUrl.endsWith('.mp4') ||
+            activePanoramaUrl.endsWith('.webm') ||
+            activePanoramaUrl.endsWith('.mov') ||
+            activePanoramaUrl.includes('/video/upload/') ||
             (currentRoom as any).mediaType === 'video' ||
             (currentRoom as any).videoUrl) ? (
             <InteractiveVideoTourViewer
-              key={currentRoom.id}
-              videoUrl={(currentRoom as any).videoUrl || currentRoom.panoramaUrl}
+              key={`${currentRoom.id}:${activeScene?.id || 'main'}`}
+              videoUrl={(currentRoom as any).videoUrl || activePanoramaUrl}
               title={localize(currentRoom, 'name', currentRoom.name)}
-              hotspots={currentRoom.hotspots || []}
+              hotspots={activeHotspots}
               allRooms={allRooms}
               onHotspotClick={handleHotspotClick}
               onNavigateRoom={onNavigateRoom}
             />
           ) : (
             <Pannellum360Viewer
-              key={currentRoom.id}
-              panoramaUrl={currentRoom.panoramaUrl}
+              key={`${currentRoom.id}:${activeScene?.id || 'main'}`}
+              panoramaUrl={activePanoramaUrl}
               title=""
               showTitle={false}
               autoStartLittlePlanet={false}
               hotspots={pannellumHotspots}
               onHotspotClick={(hs) => {
-                const origin = currentRoom.hotspots?.find(
+                const origin = activeHotspots.find(
                   (h) => (h.targetRoomId && h.targetRoomId === hs.roomId) || h.title === hs.text
                 );
                 if (origin) {
@@ -954,12 +982,61 @@ export const ClientTourView: React.FC<ClientTourViewProps> = ({
                   if (target) onNavigateRoom(target);
                 }
               }}
-              initialPitch={currentRoom.initialView?.pitch ?? 0}
-              initialYaw={currentRoom.initialView?.yaw ?? 0}
-              initialHfov={currentRoom.initialView?.fov ? Math.min(currentRoom.initialView.fov, 100) : 100}
+              initialPitch={activeInitialView?.pitch ?? 0}
+              initialYaw={activeInitialView?.yaw ?? 0}
+              initialHfov={activeInitialView?.fov ? Math.min(activeInitialView.fov, 100) : 100}
             />
           )}
         </div>
+
+        {/* Thanh chuyển nhanh giữa các điểm đứng bên trong cùng 1 phòng (chỉ hiện khi phòng có >= 2 góc đứng) */}
+        {roomScenes.length > 1 && (
+          <div
+            style={{
+              position: 'absolute',
+              bottom: isMobileScreen ? 74 : 22,
+              left: '50%',
+              transform: 'translateX(-50%)',
+              zIndex: 18,
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
+              background: 'rgba(18, 16, 14, 0.86)',
+              border: '1px solid rgba(212, 168, 106, 0.35)',
+              padding: '5px 8px',
+              borderRadius: 999,
+              backdropFilter: 'blur(8px)',
+              maxWidth: '92%',
+              overflowX: 'auto',
+              boxShadow: '0 8px 24px rgba(0, 0, 0, 0.4)'
+            }}
+          >
+            {roomScenes.map((sc, idx) => {
+              const isAct = sc.id === (activeScene?.id || roomScenes[0].id);
+              return (
+                <button
+                  key={sc.id}
+                  type="button"
+                  onClick={() => setActiveSceneId(sc.id)}
+                  style={{
+                    padding: '5px 12px',
+                    borderRadius: 999,
+                    border: 'none',
+                    cursor: 'pointer',
+                    fontSize: 12,
+                    fontWeight: 600,
+                    whiteSpace: 'nowrap',
+                    background: isAct ? '#D4A86A' : 'transparent',
+                    color: isAct ? '#181410' : '#E5DFD5',
+                    transition: 'all 0.2s ease'
+                  }}
+                >
+                  {idx + 1}. {sc.name}
+                </button>
+              );
+            })}
+          </div>
+        )}
 
         {/* POPUP THÔNG TIN HOTSPOT KHI CLICK */}
         {selectedHotspot && (

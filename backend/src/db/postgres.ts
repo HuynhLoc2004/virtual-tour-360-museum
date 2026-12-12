@@ -123,6 +123,7 @@ export async function initPostgresTables(): Promise<boolean> {
           ai_voice_lang VARCHAR(32) DEFAULT 'vi-south',
           qr_scan_count INT DEFAULT 0,
           scenes_count INT DEFAULT 1,
+          scenes JSONB DEFAULT '[]',
           translations JSONB DEFAULT '{}',
           audio_url TEXT,
           topic_id VARCHAR(64) REFERENCES topics(id) ON DELETE SET NULL,
@@ -140,6 +141,7 @@ export async function initPostgresTables(): Promise<boolean> {
           title VARCHAR(256) NOT NULL,
           description TEXT,
           target_room_id VARCHAR(64) REFERENCES rooms(id) ON DELETE SET NULL,
+          target_scene_id VARCHAR(64),
           artifact_id VARCHAR(64),
           pitch FLOAT NOT NULL,
           yaw FLOAT NOT NULL,
@@ -445,6 +447,8 @@ export async function initPostgresTables(): Promise<boolean> {
         ALTER TABLE topics ADD COLUMN IF NOT EXISTS mongo_id VARCHAR(64);
         ALTER TABLE rooms ADD COLUMN IF NOT EXISTS mongo_id VARCHAR(64);
         ALTER TABLE rooms ADD COLUMN IF NOT EXISTS audio_url TEXT;
+        ALTER TABLE rooms ADD COLUMN IF NOT EXISTS scenes JSONB DEFAULT '[]';
+        ALTER TABLE hotspots ADD COLUMN IF NOT EXISTS target_scene_id VARCHAR(64);
         ALTER TABLE artifacts ADD COLUMN IF NOT EXISTS mongo_id VARCHAR(64);
         ALTER TABLE artifacts ADD COLUMN IF NOT EXISTS original_photo_url TEXT;
         ALTER TABLE artifacts ADD COLUMN IF NOT EXISTS angle_photos JSONB DEFAULT '[]';

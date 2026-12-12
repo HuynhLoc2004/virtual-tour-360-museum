@@ -52,6 +52,13 @@ export const NewRoomModal: React.FC<NewRoomModalProps> = ({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // Chế độ Multi-Scene: Tạo phòng mới hoặc ghép thêm góc đứng phụ vào phòng có sẵn
+  const [attachMode, setAttachMode] = useState<'create' | 'append_scene'>('create');
+  const [existingRooms, setExistingRooms] = useState<MuseumRoom[]>([]);
+  const [targetRoomId, setTargetRoomId] = useState('');
+  const [sceneName, setSceneName] = useState('');
+  const [autoLinkFromMain, setAutoLinkFromMain] = useState(true);
+
   // Bộ chọn trực quan không gian 360°
   const [isPanoDropdownOpen, setIsPanoDropdownOpen] = useState(false);
   const [panoFilterTab, setPanoFilterTab] = useState<'unused' | 'all' | 'used'>('unused');
@@ -65,6 +72,14 @@ export const NewRoomModal: React.FC<NewRoomModalProps> = ({
         setTopics(data);
         if (data.length > 0 && !period) {
           setPeriod(data[0].name);
+        }
+      }
+    }).catch(console.warn);
+    api.getRooms().then((roomList) => {
+      if (isMounted && Array.isArray(roomList)) {
+        setExistingRooms(roomList);
+        if (roomList.length > 0) {
+          setTargetRoomId(roomList[0].id);
         }
       }
     }).catch(console.warn);
@@ -149,6 +164,29 @@ export const NewRoomModal: React.FC<NewRoomModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (attachMode === 'append_scene') {
+      if (!targetRoomId || !panoramaUrl.trim()) {
+        setError('Vui lòng chọn gian phòng đích và cung cấp ảnh Panorama 360° cho góc đứng mới.');
+        return;
+      }
+      try {
+        setLoading(true);
+        setError(null);
+        const updated = await api.addRoomScene(targetRoomId, {
+          name: sceneName.trim() || 'Khu vực phụ',
+          panoramaUrl: panoramaUrl.trim(),
+          thumbnailUrl: panoramaUrl.trim(),
+          initialView: { pitch: 0, yaw: 0, fov: 100 },
+          autoLinkFromMain
+        });
+        onCreated(updated);
+      } catch (err: any) {
+        setError(err.message || 'Lỗi khi thêm góc đứng phụ vào phòng');
+        setLoading(false);
+      }
+      return;
+    }
+
     if (!name.trim() || !panoramaUrl.trim()) {
       setError(t('rooms.fillRequiredFields', 'Vui lòng nhập tên gian phòng và cung cấp ảnh Panorama 360'));
       return;
@@ -279,6 +317,83 @@ export const NewRoomModal: React.FC<NewRoomModalProps> = ({
               </div>
             )}
 
+            {/* Chọn chế độ: Tạo phòng mới hoặc Thêm góc đứng phụ (Multi-Scene) vào phòng có sẵn */}
+            {existingRooms.length > 0 && (
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, background: 'var(--bg-subtle)', padding: 4, borderRadius: 8, border: '1px solid var(--border-color)' }}>
+                <button
+                  type="button"
+                  onClick={() => setAttachMode('create')}
+                  style={{
+                    padding: '7px 10px',
+                    borderRadius: 6,
+                    border: 'none',
+                    cursor: 'pointer',
+                    fontSize: 12.5,
+                    fontWeight: 600,
+                    background: attachMode === 'create' ? 'var(--accent-gold)' : 'transparent',
+                    color: attachMode === 'create' ? '#1a140f' : 'var(--text-muted)'
+                  }}
+                >
+                  Tạo gian phòng mới
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAttachMode('append_scene')}
+                  style={{
+                    padding: '7px 10px',
+                    borderRadius: 6,
+                    border: 'none',
+                    cursor: 'pointer',
+                    fontSize: 12.5,
+                    fontWeight: 600,
+                    background: attachMode === 'append_scene' ? 'var(--accent-gold)' : 'transparent',
+                    color: attachMode === 'append_scene' ? '#1a140f' : 'var(--text-muted)'
+                  }}
+                >
+                  Ghép thêm góc phụ (Multi-Scene)
+                </button>
+              </div>
+            )}
+
+            {attachMode === 'append_scene' ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: '12px', borderRadius: 8, background: 'rgba(212, 168, 106, 0.06)', border: '1px solid rgba(212, 168, 106, 0.25)' }}>
+                <div className="form-group">
+                  <label className="form-label">Chọn gian phòng lớn hiện có *</label>
+                  <select
+                    className="form-control"
+                    value={targetRoomId}
+                    onChange={(e) => setTargetRoomId(e.target.value)}
+                  >
+                    {existingRooms.map((rm) => (
+                      <option key={rm.id} value={rm.id}>
+                        {rm.code} — {rm.name} ({rm.scenes && rm.scenes.length > 0 ? `${rm.scenes.length} góc đứng` : '1 góc đứng'})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="form-group">
+                  <label className="form-label">Tên góc đứng / Khu vực nhỏ bên trong</label>
+                  <input
+                    type="text"
+                    className="form-control"
+                    value={sceneName}
+                    onChange={(e) => setSceneName(e.target.value)}
+                    placeholder="Ví dụ: Khu vực phía trong, Ngách trưng bày bên phải..."
+                  />
+                </div>
+
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, color: 'var(--text-main)', cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={autoLinkFromMain}
+                    onChange={(e) => setAutoLinkFromMain(e.target.checked)}
+                  />
+                  <span>Tự động đặt mũi tên đi lại 2 chiều với góc nhìn chính (có thể chỉnh vị trí trong Studio 360°)</span>
+                </label>
+              </div>
+            ) : (
+            <>
             {/* Mã phòng & Tên gian - Tự co giãn theo màn hình điện thoại */}
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: 12 }}>
               <div className="form-group">
@@ -346,6 +461,8 @@ export const NewRoomModal: React.FC<NewRoomModalProps> = ({
                 style={{ resize: 'vertical' }}
               />
             </div>
+            </>
+            )}
 
             {/* Nguồn ảnh toàn cảnh 360° */}
             <div className="form-group">
@@ -695,7 +812,7 @@ export const NewRoomModal: React.FC<NewRoomModalProps> = ({
                   <span>{t('common.saving', 'Đang lưu...')}</span>
                 </>
               ) : (
-                t('rooms.createRoomBtn', 'Tạo gian phòng')
+                attachMode === 'append_scene' ? 'Ghép góc vào phòng' : t('rooms.createRoomBtn', 'Tạo gian phòng')
               )}
             </button>
           </div>

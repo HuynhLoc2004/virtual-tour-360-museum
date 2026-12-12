@@ -4,9 +4,24 @@ export interface Hotspot {
   title: string;
   description?: string;
   targetRoomId?: string;
+  targetSceneId?: string;
   artifactId?: string;
   pitch: number; // -85 đến 85 (độ)
   yaw: number;   // -180 đến 180 (độ)
+}
+
+export interface RoomScene {
+  id: string;
+  name: string;
+  panoramaUrl: string;
+  thumbnailUrl?: string;
+  initialView?: {
+    pitch: number;
+    yaw: number;
+    fov: number;
+  };
+  hotspots: Hotspot[];
+  orderIndex?: number;
 }
 
 export interface RoomTranslation {
@@ -42,6 +57,7 @@ export interface MuseumRoom {
   aiVoiceLang?: string;
   qrScanCount?: number;
   scenesCount?: number;
+  scenes?: RoomScene[];
   audioUrl?: string;
   translations?: Record<string, RoomTranslation>;
   createdAt: string;

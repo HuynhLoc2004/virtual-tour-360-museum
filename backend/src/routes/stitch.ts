@@ -1417,7 +1417,7 @@ stitchRouter.get('/history', async (req: Request, res: Response) => {
     };
 
     try {
-      const pgRooms = await pgPool.query('SELECT id, code, name, panorama_url, thumbnail_url FROM rooms;');
+      const pgRooms = await pgPool.query('SELECT id, code, name, panorama_url, thumbnail_url, scenes FROM rooms;');
       for (const r of pgRooms.rows) {
         const rName = (r.name || r.code || '').trim();
         for (const p of dbPanos) {

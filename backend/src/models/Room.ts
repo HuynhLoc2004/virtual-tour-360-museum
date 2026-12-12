@@ -6,9 +6,24 @@ export interface IHotspot {
   title: string;
   description?: string;
   targetRoomId?: string;
+  targetSceneId?: string;
   artifactId?: string;
   pitch: number;
   yaw: number;
+}
+
+export interface IRoomScene {
+  id: string;
+  name: string;
+  panoramaUrl: string;
+  thumbnailUrl?: string;
+  initialView?: {
+    pitch: number;
+    yaw: number;
+    fov: number;
+  };
+  hotspots: IHotspot[];
+  orderIndex?: number;
 }
 
 export interface IRoomTranslation {
@@ -45,6 +60,7 @@ export interface IRoom extends Document {
   audioUrl?: string;
   qrScanCount?: number;
   scenesCount?: number;
+  scenes?: IRoomScene[];
   translations?: Record<string, IRoomTranslation>;
   createdAt: Date;
   updatedAt: Date;
@@ -56,9 +72,24 @@ const HotspotSchema = new Schema<IHotspot>({
   title: { type: String, required: true },
   description: { type: String, default: '' },
   targetRoomId: { type: String },
+  targetSceneId: { type: String },
   artifactId: { type: String, ref: 'Artifact' },
   pitch: { type: Number, required: true },
   yaw: { type: Number, required: true }
+}, { _id: false });
+
+const SceneSchema = new Schema<IRoomScene>({
+  id: { type: String, required: true },
+  name: { type: String, required: true },
+  panoramaUrl: { type: String, required: true },
+  thumbnailUrl: { type: String, default: '' },
+  initialView: {
+    pitch: { type: Number, default: 0 },
+    yaw: { type: Number, default: 0 },
+    fov: { type: Number, default: 90 }
+  },
+  hotspots: { type: [HotspotSchema], default: [] },
+  orderIndex: { type: Number, default: 0 }
 }, { _id: false });
 
 const RoomSchema = new Schema<IRoom>({
@@ -85,6 +116,7 @@ const RoomSchema = new Schema<IRoom>({
   audioUrl: { type: String, default: '' },
   qrScanCount: { type: Number, default: 0 },
   scenesCount: { type: Number, default: 1 },
+  scenes: { type: [SceneSchema], default: [] },
   translations: {
     type: Map,
     of: new Schema({

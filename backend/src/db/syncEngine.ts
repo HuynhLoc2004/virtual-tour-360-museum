@@ -68,14 +68,16 @@ export async function pgUpsertRoom(room: any) {
     }
 
     const audioUrl = room.audioUrl || room.audio_url || (translationsObj?.vi?.audioUrl) || '';
+    const scenesArr = Array.isArray(room.scenes) ? room.scenes : [];
+    const effectiveScenesCount = scenesArr.length > 0 ? scenesArr.length : (room.scenesCount ?? 1);
 
     await pgPool.query(`
       INSERT INTO rooms (
         id, code, name, period, category, description, panorama_url, thumbnail_url,
         initial_view, order_index, active, ai_voice_enabled, ai_knowledge_prompt,
-        ai_script, ai_voice_lang, qr_scan_count, scenes_count, translations, topic_id, mongo_id, audio_url, updated_at
+        ai_script, ai_voice_lang, qr_scan_count, scenes_count, scenes, translations, topic_id, mongo_id, audio_url, updated_at
       )
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, CURRENT_TIMESTAMP)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18::jsonb, $19, $20, $21, $22, CURRENT_TIMESTAMP)
       ON CONFLICT (id) DO UPDATE SET
         code = EXCLUDED.code,
         name = EXCLUDED.name,
@@ -93,6 +95,7 @@ export async function pgUpsertRoom(room: any) {
         ai_voice_lang = EXCLUDED.ai_voice_lang,
         qr_scan_count = EXCLUDED.qr_scan_count,
         scenes_count = EXCLUDED.scenes_count,
+        scenes = EXCLUDED.scenes,
         translations = EXCLUDED.translations,
         topic_id = EXCLUDED.topic_id,
         mongo_id = COALESCE(EXCLUDED.mongo_id, rooms.mongo_id),
@@ -115,7 +118,8 @@ export async function pgUpsertRoom(room: any) {
       room.aiScript || '',
       room.aiVoiceLang || 'vi-south',
       room.qrScanCount ?? 0,
-      room.scenesCount ?? 1,
+      effectiveScenesCount,
+      JSON.stringify(scenesArr),
       JSON.stringify(translationsObj || {}),
       room.topicId || null,
       mongoId,
@@ -135,12 +139,13 @@ export async function pgUpsertRoom(room: any) {
           }
         }
         await pgPool.query(`
-          INSERT INTO hotspots (id, room_id, type, title, description, target_room_id, artifact_id, pitch, yaw)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+          INSERT INTO hotspots (id, room_id, type, title, description, target_room_id, target_scene_id, artifact_id, pitch, yaw)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
           ON CONFLICT (id) DO UPDATE SET
             title = EXCLUDED.title,
             description = EXCLUDED.description,
             target_room_id = EXCLUDED.target_room_id,
+            target_scene_id = EXCLUDED.target_scene_id,
             artifact_id = EXCLUDED.artifact_id,
             pitch = EXCLUDED.pitch,
             yaw = EXCLUDED.yaw;
@@ -151,6 +156,7 @@ export async function pgUpsertRoom(room: any) {
           hs.title || '',
           hs.description || '',
           validTargetRoomId,
+          hs.targetSceneId || null,
           hs.artifactId || null,
           hs.pitch ?? 0,
           hs.yaw ?? 0
@@ -1008,6 +1014,7 @@ export async function runStartupDataSync() {
                      'title', h.title,
                      'description', h.description,
                      'targetRoomId', h.target_room_id,
+                     'targetSceneId', h.target_scene_id,
                      'artifactId', h.artifact_id,
                      'pitch', h.pitch,
                      'yaw', h.yaw
@@ -1048,6 +1055,7 @@ export async function runStartupDataSync() {
               aiVoiceLang: row.ai_voice_lang || 'vi-south',
               qrScanCount: row.qr_scan_count || 0,
               scenesCount: row.scenes_count || 1,
+              scenes: typeof row.scenes === 'string' ? JSON.parse(row.scenes) : (row.scenes || []),
               translations
             }
           },
@@ -1070,6 +1078,7 @@ export async function runStartupDataSync() {
                      'title', h.title,
                      'description', h.description,
                      'targetRoomId', h.target_room_id,
+                     'targetSceneId', h.target_scene_id,
                      'artifactId', h.artifact_id,
                      'pitch', h.pitch,
                      'yaw', h.yaw
@@ -1110,6 +1119,7 @@ export async function runStartupDataSync() {
               aiVoiceLang: row.ai_voice_lang || 'vi-south',
               qrScanCount: row.qr_scan_count || 0,
               scenesCount: row.scenes_count || 1,
+              scenes: typeof row.scenes === 'string' ? JSON.parse(row.scenes) : (row.scenes || []),
               translations
             }
           },

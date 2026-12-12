@@ -5,6 +5,7 @@ import { MuseumRoom, Hotspot } from '../types';
 interface HotspotModalProps {
   currentRoom: MuseumRoom;
   allRooms: MuseumRoom[];
+  activeSceneId?: string;
   coords: { pitch: number; yaw: number };
   onClose: () => void;
   onSave: (hotspotData: Omit<Hotspot, 'id'>) => void;
@@ -21,23 +22,42 @@ const QUICK_CHIPS = [
 export const HotspotModal: React.FC<HotspotModalProps> = ({
   currentRoom,
   allRooms,
+  activeSceneId,
   coords,
   onClose,
   onSave
 }) => {
   const otherRooms = allRooms.filter((r) => r.id !== currentRoom.id);
+  const roomScenes = Array.isArray(currentRoom.scenes) ? currentRoom.scenes : [];
+  const otherScenes = roomScenes.filter((s) => s.id !== activeSceneId);
+
+  const defaultTargetValue = otherScenes[0]
+    ? `scene::${otherScenes[0].id}`
+    : otherRooms[0]
+      ? `room::${otherRooms[0].id}`
+      : '';
+
   const [type, setType] = useState<'navigation' | 'info'>('navigation');
-  const [targetRoomId, setTargetRoomId] = useState(otherRooms[0]?.id || '');
+  const [targetValue, setTargetValue] = useState(defaultTargetValue);
   const [title, setTitle] = useState(
-    otherRooms[0] ? `Lối sang ${otherRooms[0].name}` : 'Lối sang gian tiếp theo'
+    otherScenes[0]
+      ? `Di chuyển sang ${otherScenes[0].name}`
+      : otherRooms[0]
+        ? `Lối sang ${otherRooms[0].name}`
+        : 'Lối sang gian tiếp theo'
   );
   const [description, setDescription] = useState('');
 
-  const handleTargetRoomChange = (roomId: string) => {
-    setTargetRoomId(roomId);
-    const selected = allRooms.find((r) => r.id === roomId);
-    if (selected) {
-      setTitle(`Lối sang ${selected.name}`);
+  const handleTargetChange = (val: string) => {
+    setTargetValue(val);
+    if (val.startsWith('scene::')) {
+      const scId = val.replace('scene::', '');
+      const sc = otherScenes.find((s) => s.id === scId);
+      if (sc) setTitle(`Di chuyển sang ${sc.name}`);
+    } else if (val.startsWith('room::')) {
+      const rmId = val.replace('room::', '');
+      const selected = allRooms.find((r) => r.id === rmId);
+      if (selected) setTitle(`Lối sang ${selected.name}`);
     }
   };
 
@@ -56,11 +76,15 @@ export const HotspotModal: React.FC<HotspotModalProps> = ({
     e.preventDefault();
     if (!title.trim()) return;
 
+    const isSceneTarget = type === 'navigation' && targetValue.startsWith('scene::');
+    const isRoomTarget = type === 'navigation' && targetValue.startsWith('room::');
+
     onSave({
       type,
       title: title.trim(),
       description: description.trim(),
-      targetRoomId: type === 'navigation' ? targetRoomId : undefined,
+      targetRoomId: isRoomTarget ? targetValue.replace('room::', '') : undefined,
+      targetSceneId: isSceneTarget ? targetValue.replace('scene::', '') : undefined,
       pitch: coords.pitch,
       yaw: coords.yaw
     });
@@ -249,17 +273,17 @@ export const HotspotModal: React.FC<HotspotModalProps> = ({
               </div>
             </div>
 
-            {/* Trường chọn phòng đích */}
+            {/* Trường chọn điểm đến (Góc phụ trong cùng phòng hoặc Gian phòng khác) */}
             {type === 'navigation' && (
               <div style={{ marginBottom: '14px' }}>
                 <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: 'var(--text-muted)', marginBottom: 6 }}>
-                  Gian phòng đích (Nơi du khách bước tới)
+                  Điểm đến (Góc đứng cùng phòng hoặc Gian phòng khác)
                 </label>
-                {otherRooms.length > 0 ? (
+                {otherScenes.length > 0 || otherRooms.length > 0 ? (
                   <select
                     className="form-control"
-                    value={targetRoomId}
-                    onChange={(e) => handleTargetRoomChange(e.target.value)}
+                    value={targetValue}
+                    onChange={(e) => handleTargetChange(e.target.value)}
                     required
                     style={{
                       padding: '9px 12px',
@@ -268,11 +292,24 @@ export const HotspotModal: React.FC<HotspotModalProps> = ({
                       color: 'var(--text-main)'
                     }}
                   >
-                    {otherRooms.map((r) => (
-                      <option key={r.id} value={r.id}>
-                        [{r.code}] — {r.name}
-                      </option>
-                    ))}
+                    {otherScenes.length > 0 && (
+                      <optgroup label="Góc đứng trong cùng phòng (Multi-Scene)">
+                        {otherScenes.map((s) => (
+                          <option key={s.id} value={`scene::${s.id}`}>
+                            ↳ [Cùng phòng] {s.name}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    {otherRooms.length > 0 && (
+                      <optgroup label="Di chuyển sang Gian phòng khác">
+                        {otherRooms.map((r) => (
+                          <option key={r.id} value={`room::${r.id}`}>
+                            [{r.code}] — {r.name}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
                   </select>
                 ) : (
                   <div

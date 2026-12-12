@@ -232,6 +232,35 @@ export const api = {
     if (!json.success) throw new Error(json.message || 'Lỗi xóa phòng');
   },
 
+  async addRoomScene(
+    roomId: string,
+    payload: {
+      name: string;
+      panoramaUrl: string;
+      thumbnailUrl?: string;
+      initialView?: { pitch: number; yaw: number; fov: number };
+      autoLinkFromMain?: boolean;
+    }
+  ): Promise<MuseumRoom> {
+    const res = await fetch(`${API_BASE}/rooms/${roomId}/scenes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const json = await safeJson(res, 'Lỗi kết nối khi thêm góc đứng phụ');
+    if (!json.success) throw new Error(json.message || 'Lỗi thêm góc đứng phụ');
+    return json.data;
+  },
+
+  async deleteRoomScene(roomId: string, sceneId: string): Promise<MuseumRoom> {
+    const res = await fetch(`${API_BASE}/rooms/${roomId}/scenes/${sceneId}`, {
+      method: 'DELETE'
+    });
+    const json = await safeJson(res, 'Lỗi kết nối khi xóa góc đứng phụ');
+    if (!json.success) throw new Error(json.message || 'Lỗi xóa góc đứng phụ');
+    return json.data;
+  },
+
   async addHotspot(roomId: string, hotspot: Omit<Hotspot, 'id'>): Promise<Hotspot> {
     const res = await fetch(`${API_BASE}/rooms/${roomId}/hotspots`, {
       method: 'POST',

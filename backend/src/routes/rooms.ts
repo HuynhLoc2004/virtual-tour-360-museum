@@ -61,7 +61,8 @@ roomsRouter.get('/', async (req: Request, res: Response) => {
                r.active, r.ai_voice_enabled as "aiVoiceEnabled",
                r.ai_knowledge_prompt as "aiKnowledgePrompt", r.ai_script as "aiScript",
                r.ai_voice_lang as "aiVoiceLang", r.qr_scan_count as "qrScanCount",
-               r.scenes_count as "scenesCount", r.translations, r.topic_id as "topicId",
+               r.scenes_count as "scenesCount", COALESCE(r.scenes, '[]'::jsonb) as scenes,
+               r.translations, r.topic_id as "topicId",
                r.audio_url as "audioUrl",
                COALESCE(art.cnt, 0)::int as "artifactCount",
                COALESCE(hs.hotspots, '[]'::json) as hotspots
@@ -74,6 +75,7 @@ roomsRouter.get('/', async (req: Request, res: Response) => {
                      'title', h.title,
                      'description', h.description,
                      'targetRoomId', h.target_room_id,
+                     'targetSceneId', h.target_scene_id,
                      'artifactId', h.artifact_id,
                      'pitch', h.pitch,
                      'yaw', h.yaw
@@ -148,7 +150,8 @@ roomsRouter.get('/:id', async (req: Request, res: Response) => {
                r.active, r.ai_voice_enabled as "aiVoiceEnabled",
                r.ai_knowledge_prompt as "aiKnowledgePrompt", r.ai_script as "aiScript",
                r.ai_voice_lang as "aiVoiceLang", r.qr_scan_count as "qrScanCount",
-               r.scenes_count as "scenesCount", r.translations, r.topic_id as "topicId",
+               r.scenes_count as "scenesCount", COALESCE(r.scenes, '[]'::jsonb) as scenes,
+               r.translations, r.topic_id as "topicId",
                r.audio_url as "audioUrl",
                COALESCE(
                  json_agg(
@@ -158,6 +161,7 @@ roomsRouter.get('/:id', async (req: Request, res: Response) => {
                      'title', h.title,
                      'description', h.description,
                      'targetRoomId', h.target_room_id,
+                     'targetSceneId', h.target_scene_id,
                      'artifactId', h.artifact_id,
                      'pitch', h.pitch,
                      'yaw', h.yaw
@@ -214,11 +218,24 @@ roomsRouter.post('/', async (req: Request, res: Response) => {
       aiScript,
       aiVoiceLang,
       scenesCount,
+      scenes,
       qrScanCount
     } = req.body;
     if (!name || !panoramaUrl) {
       return res.status(400).json({ success: false, message: 'Tên gian phòng và đường dẫn ảnh 360 là bắt buộc' });
     }
+
+    const normalizedScenes = Array.isArray(scenes) && scenes.length > 0
+      ? scenes.map((s: any, idx: number) => ({
+          id: s.id || `scene_${Date.now()}_${idx}`,
+          name: s.name || `Góc nhìn ${idx + 1}`,
+          panoramaUrl: s.panoramaUrl || panoramaUrl,
+          thumbnailUrl: s.thumbnailUrl || s.panoramaUrl || thumbnailUrl || panoramaUrl,
+          initialView: s.initialView || { pitch: 0, yaw: 0, fov: 90 },
+          hotspots: Array.isArray(s.hotspots) ? s.hotspots : [],
+          orderIndex: s.orderIndex ?? idx
+        }))
+      : [];
 
     const count = await RoomModel.countDocuments();
     const newId = `room-${Date.now()}`;
@@ -233,6 +250,7 @@ roomsRouter.post('/', async (req: Request, res: Response) => {
       thumbnailUrl: thumbnailUrl || panoramaUrl,
       initialView: initialView || { pitch: 0, yaw: 0, fov: 90 },
       hotspots: [],
+      scenes: normalizedScenes,
       orderIndex: count + 1,
       active: true,
       aiVoiceEnabled: !!aiVoiceEnabled,
@@ -240,7 +258,7 @@ roomsRouter.post('/', async (req: Request, res: Response) => {
       aiScript: aiScript || '',
       aiVoiceLang: aiVoiceLang || 'vi-south',
       qrScanCount: qrScanCount || 0,
-      scenesCount: scenesCount || 1
+      scenesCount: normalizedScenes.length > 0 ? normalizedScenes.length : (scenesCount || 1)
     });
 
     // Đồng bộ lập tức sang PostgreSQL Primary
@@ -293,6 +311,7 @@ roomsRouter.put('/:id', async (req: Request, res: Response) => {
           aiVoiceLang: pgRow.ai_voice_lang || 'vi-south',
           qrScanCount: pgRow.qr_scan_count ?? 0,
           scenesCount: pgRow.scenes_count ?? 1,
+          scenes: typeof pgRow.scenes === 'string' ? JSON.parse(pgRow.scenes) : (pgRow.scenes || []),
           audioUrl: pgRow.audio_url || '',
           translations: pgRow.translations || {},
           hotspots: (hsRes.rows || []).map((h: any) => ({
@@ -301,6 +320,7 @@ roomsRouter.put('/:id', async (req: Request, res: Response) => {
             title: h.title,
             description: h.description || '',
             targetRoomId: h.target_room_id,
+            targetSceneId: h.target_scene_id || undefined,
             artifactId: h.artifact_id,
             pitch: h.pitch,
             yaw: h.yaw
@@ -324,6 +344,11 @@ roomsRouter.put('/:id', async (req: Request, res: Response) => {
 
     const { translations, ...restFields } = req.body;
     Object.assign(room, restFields);
+    if (Array.isArray(req.body.scenes)) {
+      room.scenes = req.body.scenes;
+      room.scenesCount = req.body.scenes.length > 0 ? req.body.scenes.length : 1;
+      room.markModified('scenes');
+    }
 
     const updated = await room.save();
 
@@ -749,5 +774,151 @@ roomsRouter.get('/3d-models', async (_req: Request, res: Response) => {
     res.json({ success: true, models });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// POST /api/rooms/:id/scenes - Thêm góc đứng / không gian con (Multi-Scene) vào phòng hiện có
+roomsRouter.post('/:id/scenes', async (req: Request, res: Response) => {
+  try {
+    const id = getId(req.params.id);
+    const { name, panoramaUrl, thumbnailUrl, initialView, autoLinkFromMain } = req.body;
+    if (!panoramaUrl) {
+      return res.status(400).json({ success: false, message: 'Đường dẫn ảnh 360° (panoramaUrl) là bắt buộc' });
+    }
+
+    const query = mongoose.isValidObjectId(id)
+      ? { $or: [{ id }, { _id: id }, { code: id }] }
+      : { $or: [{ id }, { code: id }] };
+    const room = await RoomModel.findOne(query);
+    if (!room) {
+      return res.status(404).json({ success: false, message: 'Không tìm thấy gian phòng này' });
+    }
+
+    const existingScenes: any[] = Array.isArray(room.scenes) ? [...room.scenes] : [];
+    // Tự động khởi tạo Scene gốc từ panoramaUrl & hotspots hiện tại nếu phòng chưa có mảng scenes
+    if (existingScenes.length === 0 && room.panoramaUrl) {
+      existingScenes.push({
+        id: 'scene_main',
+        name: 'Khu vực chính (Cửa vào)',
+        panoramaUrl: room.panoramaUrl,
+        thumbnailUrl: room.thumbnailUrl || room.panoramaUrl,
+        initialView: room.initialView || { pitch: 0, yaw: 0, fov: 90 },
+        hotspots: Array.isArray(room.hotspots) ? [...room.hotspots] : [],
+        orderIndex: 0
+      });
+    }
+
+    const newSceneId = `scene_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const newSceneName = (name && String(name).trim()) || `Khu vực ${existingScenes.length + 1}`;
+    const newSceneHotspots: any[] = [];
+
+    // Nếu bật liên kết 2 chiều mặc định, đặt sẵn mũi tên quay về góc chính ở vị trí quay lưng (yaw 180)
+    if (autoLinkFromMain !== false && existingScenes.length > 0) {
+      const mainScene = existingScenes[0];
+      newSceneHotspots.push({
+        id: `hs_back_${Date.now()}`,
+        type: 'navigation',
+        title: `Quay lại ${mainScene.name}`,
+        description: 'Di chuyển trở lại góc nhìn chính trong phòng',
+        targetSceneId: mainScene.id,
+        pitch: -12,
+        yaw: 180
+      });
+      // Thêm mũi tên từ góc chính đi vào góc mới nếu chưa có
+      mainScene.hotspots = Array.isArray(mainScene.hotspots) ? [...mainScene.hotspots] : [];
+      mainScene.hotspots.push({
+        id: `hs_to_${newSceneId}`,
+        type: 'navigation',
+        title: `Đi vào ${newSceneName}`,
+        description: `Di chuyển sang ${newSceneName} trong cùng phòng`,
+        targetSceneId: newSceneId,
+        pitch: -10,
+        yaw: 0
+      });
+      if (existingScenes[0].id === 'scene_main') {
+        room.hotspots = mainScene.hotspots;
+      }
+    }
+
+    existingScenes.push({
+      id: newSceneId,
+      name: newSceneName,
+      panoramaUrl,
+      thumbnailUrl: thumbnailUrl || panoramaUrl,
+      initialView: initialView || { pitch: 0, yaw: 0, fov: 90 },
+      hotspots: newSceneHotspots,
+      orderIndex: existingScenes.length
+    });
+
+    room.scenes = existingScenes;
+    room.scenesCount = existingScenes.length;
+    room.markModified('scenes');
+    const updated = await room.save();
+
+    await pgUpsertRoom(updated.toObject({ flattenMaps: true }));
+    await logAudit('ADD_ROOM_SCENE', 'rooms', { details: { roomId: updated.id, sceneId: newSceneId, name: newSceneName } });
+    await Promise.all([
+      cacheDel('rooms:all'),
+      cacheDel(`rooms:detail:${id}`),
+      cacheDel(`rooms:detail:${updated.id}`)
+    ]);
+    broadcastRealtimeEvent('rooms_updated', { action: 'update', room: updated });
+
+    res.status(201).json({
+      success: true,
+      data: updated.toJSON({ flattenMaps: true }),
+      addedSceneId: newSceneId
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// DELETE /api/rooms/:id/scenes/:sceneId - Xóa góc đứng phụ khỏi phòng
+roomsRouter.delete('/:id/scenes/:sceneId', async (req: Request, res: Response) => {
+  try {
+    const id = getId(req.params.id);
+    const sceneId = getId(req.params.sceneId);
+    const query = mongoose.isValidObjectId(id)
+      ? { $or: [{ id }, { _id: id }, { code: id }] }
+      : { $or: [{ id }, { code: id }] };
+    const room = await RoomModel.findOne(query);
+    if (!room) {
+      return res.status(404).json({ success: false, message: 'Không tìm thấy gian phòng này' });
+    }
+
+    const existingScenes: any[] = Array.isArray(room.scenes) ? [...room.scenes] : [];
+    if (existingScenes.length <= 1) {
+      return res.status(400).json({ success: false, message: 'Không thể xóa góc nhìn cuối cùng của phòng' });
+    }
+
+    const filtered = existingScenes
+      .filter((s) => s.id !== sceneId)
+      .map((s, idx) => ({
+        ...s,
+        orderIndex: idx,
+        hotspots: (s.hotspots || []).filter((h: any) => h.targetSceneId !== sceneId)
+      }));
+
+    room.scenes = filtered;
+    room.scenesCount = filtered.length;
+    if (filtered[0]) {
+      room.panoramaUrl = filtered[0].panoramaUrl;
+      room.thumbnailUrl = filtered[0].thumbnailUrl || filtered[0].panoramaUrl;
+      room.hotspots = filtered[0].hotspots || [];
+    }
+    room.markModified('scenes');
+    const updated = await room.save();
+
+    await pgUpsertRoom(updated.toObject({ flattenMaps: true }));
+    await Promise.all([
+      cacheDel('rooms:all'),
+      cacheDel(`rooms:detail:${id}`),
+      cacheDel(`rooms:detail:${updated.id}`)
+    ]);
+    broadcastRealtimeEvent('rooms_updated', { action: 'update', room: updated });
+    res.json({ success: true, data: updated.toJSON({ flattenMaps: true }) });
+  } catch (err: any) {
+    res.status(500).json({ success: false, message: err.message });
   }
 });
