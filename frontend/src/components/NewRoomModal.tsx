@@ -319,36 +319,20 @@ export const NewRoomModal: React.FC<NewRoomModalProps> = ({
 
             {/* Chọn chế độ: Tạo phòng mới hoặc Thêm góc đứng phụ (Multi-Scene) vào phòng có sẵn */}
             {existingRooms.length > 0 && (
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, background: 'var(--bg-subtle)', padding: 4, borderRadius: 8, border: '1px solid var(--border-color)' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6, background: 'var(--bg-subtle)', padding: 4, borderRadius: 'var(--radius-sm, 6px)', border: '1px solid var(--border-color)' }}>
                 <button
                   type="button"
+                  className={attachMode === 'create' ? 'btn btn-primary btn-sm' : 'btn btn-secondary btn-sm'}
                   onClick={() => setAttachMode('create')}
-                  style={{
-                    padding: '7px 10px',
-                    borderRadius: 6,
-                    border: 'none',
-                    cursor: 'pointer',
-                    fontSize: 12.5,
-                    fontWeight: 600,
-                    background: attachMode === 'create' ? 'var(--accent-gold)' : 'transparent',
-                    color: attachMode === 'create' ? '#1a140f' : 'var(--text-muted)'
-                  }}
+                  style={{ width: '100%', justifyContent: 'center', fontSize: 12.5 }}
                 >
                   Tạo gian phòng mới
                 </button>
                 <button
                   type="button"
+                  className={attachMode === 'append_scene' ? 'btn btn-primary btn-sm' : 'btn btn-secondary btn-sm'}
                   onClick={() => setAttachMode('append_scene')}
-                  style={{
-                    padding: '7px 10px',
-                    borderRadius: 6,
-                    border: 'none',
-                    cursor: 'pointer',
-                    fontSize: 12.5,
-                    fontWeight: 600,
-                    background: attachMode === 'append_scene' ? 'var(--accent-gold)' : 'transparent',
-                    color: attachMode === 'append_scene' ? '#1a140f' : 'var(--text-muted)'
-                  }}
+                  style={{ width: '100%', justifyContent: 'center', fontSize: 12.5 }}
                 >
                   Ghép thêm góc phụ (Multi-Scene)
                 </button>
@@ -356,7 +340,7 @@ export const NewRoomModal: React.FC<NewRoomModalProps> = ({
             )}
 
             {attachMode === 'append_scene' ? (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: '12px', borderRadius: 8, background: 'rgba(212, 168, 106, 0.06)', border: '1px solid rgba(212, 168, 106, 0.25)' }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: '12px 14px', borderRadius: 'var(--radius-md, 8px)', background: 'var(--bg-subtle)', border: '1px solid var(--border-color)' }}>
                 <div className="form-group">
                   <label className="form-label">Chọn gian phòng lớn hiện có *</label>
                   <select

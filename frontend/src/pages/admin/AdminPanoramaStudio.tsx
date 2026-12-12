@@ -465,11 +465,11 @@ export const AdminPanoramaStudio: React.FC<AdminPanoramaStudioProps> = ({
               display: 'flex',
               alignItems: 'center',
               gap: 6,
-              background: 'rgba(18, 16, 14, 0.88)',
-              border: '1px solid rgba(212, 168, 106, 0.35)',
-              padding: '5px 8px',
-              borderRadius: 999,
-              backdropFilter: 'blur(8px)',
+              background: 'var(--bg-surface)',
+              border: '1px solid var(--border-color)',
+              padding: '4px 6px',
+              borderRadius: 'var(--radius-md, 8px)',
+              boxShadow: '0 8px 24px rgba(0, 0, 0, 0.28)',
               maxWidth: '90%',
               overflowX: 'auto'
             }}
@@ -477,24 +477,41 @@ export const AdminPanoramaStudio: React.FC<AdminPanoramaStudioProps> = ({
             {roomScenes.map((sc, idx) => {
               const isAct = sc.id === (activeScene?.id || roomScenes[0].id);
               return (
-                <button
-                  key={sc.id}
-                  type="button"
-                  onClick={() => setActiveSceneId(sc.id)}
-                  style={{
-                    padding: '4px 10px',
-                    borderRadius: 999,
-                    border: 'none',
-                    cursor: 'pointer',
-                    fontSize: 11.5,
-                    fontWeight: 600,
-                    whiteSpace: 'nowrap',
-                    background: isAct ? 'var(--accent-gold, #D4A86A)' : 'transparent',
-                    color: isAct ? '#181410' : '#E5DFD5'
-                  }}
-                >
-                  {idx + 1}. {sc.name}
-                </button>
+                <div key={sc.id} style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+                  <button
+                    type="button"
+                    className={`studio-tab-btn ${isAct ? 'active' : ''}`}
+                    onClick={() => setActiveSceneId(sc.id)}
+                    style={{
+                      padding: '5px 10px',
+                      fontSize: 12,
+                      whiteSpace: 'nowrap',
+                      borderRadius: 'var(--radius-sm, 6px)'
+                    }}
+                  >
+                    {idx + 1}. {sc.name}
+                  </button>
+                  {idx > 0 && (
+                    <button
+                      type="button"
+                      className="studio-icon-btn danger"
+                      title={`Xóa góc đứng "${sc.name}"`}
+                      onClick={async () => {
+                        try {
+                          const updated = await api.deleteRoomScene(currentRoom.id, sc.id);
+                          onRoomUpdated(updated);
+                          setActiveSceneId(updated.scenes?.[0]?.id || '');
+                          showToast(`Đã xóa góc đứng "${sc.name}"`, 'success');
+                        } catch (err: any) {
+                          showToast(err.message || 'Lỗi khi xóa góc đứng', 'error');
+                        }
+                      }}
+                      style={{ width: 22, height: 22, padding: 0 }}
+                    >
+                      <Trash2 size={11} />
+                    </button>
+                  )}
+                </div>
               );
             })}
           </div>

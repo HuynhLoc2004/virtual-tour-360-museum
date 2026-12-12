@@ -994,21 +994,22 @@ export const ClientTourView: React.FC<ClientTourViewProps> = ({
           <div
             style={{
               position: 'absolute',
-              bottom: isMobileScreen ? 74 : 22,
+              bottom: isMobileScreen ? 86 : 24,
               left: '50%',
               transform: 'translateX(-50%)',
               zIndex: 18,
               display: 'flex',
               alignItems: 'center',
               gap: 6,
-              background: 'rgba(18, 16, 14, 0.86)',
-              border: '1px solid rgba(212, 168, 106, 0.35)',
+              background: 'rgba(18, 22, 30, 0.88)',
+              border: '1px solid rgba(212, 168, 106, 0.38)',
               padding: '5px 8px',
               borderRadius: 999,
-              backdropFilter: 'blur(8px)',
+              backdropFilter: 'blur(16px)',
+              WebkitBackdropFilter: 'blur(16px)',
               maxWidth: '92%',
               overflowX: 'auto',
-              boxShadow: '0 8px 24px rgba(0, 0, 0, 0.4)'
+              boxShadow: '0 12px 32px rgba(0, 0, 0, 0.55)'
             }}
           >
             {roomScenes.map((sc, idx) => {
@@ -1021,13 +1022,13 @@ export const ClientTourView: React.FC<ClientTourViewProps> = ({
                   style={{
                     padding: '5px 12px',
                     borderRadius: 999,
-                    border: 'none',
+                    border: isAct ? '1px solid rgba(212, 168, 106, 0.6)' : '1px solid transparent',
                     cursor: 'pointer',
                     fontSize: 12,
                     fontWeight: 600,
                     whiteSpace: 'nowrap',
-                    background: isAct ? '#D4A86A' : 'transparent',
-                    color: isAct ? '#181410' : '#E5DFD5',
+                    background: isAct ? 'var(--accent-gold, #D4A86A)' : 'transparent',
+                    color: isAct ? '#11141C' : 'rgba(255, 255, 255, 0.88)',
                     transition: 'all 0.2s ease'
                   }}
                 >
