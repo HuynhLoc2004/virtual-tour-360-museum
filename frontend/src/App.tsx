@@ -435,12 +435,23 @@ const AppContent: React.FC = () => {
           return [...prev, detail.room];
         });
       } else if (detail && detail.action === 'update' && detail.room) {
-        setRooms((prev) => prev.map((r) => (r.id === detail.room.id ? detail.room : r)));
+        setRooms((prev) => {
+          const exists = prev.some((r) => r.id === detail.room.id);
+          return exists ? prev.map((r) => (r.id === detail.room.id ? detail.room : r)) : [...prev, detail.room];
+        });
+        setPublicTourRoom((prev) => (prev && prev.id === detail.room.id ? detail.room : prev));
       } else if (detail && detail.action === 'delete_all') {
         setRooms([]);
+        setPublicTourRoom(null);
       }
       api.getRooms().then((data) => {
-        if (data) setRooms(data);
+        if (data) {
+          setRooms(data);
+          setPublicTourRoom((prev) => {
+            if (!prev) return prev;
+            return data.find((r) => r.id === prev.id) || prev;
+          });
+        }
       }).catch(() => { });
     };
 
@@ -571,12 +582,22 @@ const AppContent: React.FC = () => {
 
   // Room created
   const handleRoomCreated = (newRoom: MuseumRoom) => {
+    const isUpdate = rooms.some((r) => r.id === newRoom.id);
     setRooms((prev) => {
-      const next = [...prev, newRoom];
-      window.dispatchEvent(new CustomEvent('museum:rooms_updated', { detail: { action: 'create', room: newRoom } }));
-      return next;
+      const exists = prev.some((r) => r.id === newRoom.id);
+      return exists ? prev.map((r) => (r.id === newRoom.id ? newRoom : r)) : [...prev, newRoom];
     });
-    showToast(`Đã thêm gian phòng "${newRoom.name}" thành công`, 'success');
+    setPublicTourRoom((prev) => (prev && prev.id === newRoom.id ? newRoom : prev));
+    window.dispatchEvent(
+      new CustomEvent('museum:rooms_updated', {
+        detail: { action: isUpdate ? 'update' : 'create', room: newRoom }
+      })
+    );
+    if (isUpdate) {
+      showToast(`Đã ghép góc đứng mới vào gian phòng "${newRoom.name}" (${newRoom.scenes?.length || 2} góc 360°)`, 'success');
+    } else {
+      showToast(`Đã thêm gian phòng "${newRoom.name}" thành công`, 'success');
+    }
   };
 
   // Room updated

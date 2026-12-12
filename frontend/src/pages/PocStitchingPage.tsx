@@ -2877,7 +2877,18 @@ export const PocStitchingPage: React.FC = () => {
             onClose={() => setShowCreateRoomModal(false)}
             onCreated={(newRoom) => {
               setShowCreateRoomModal(false);
-              showToast(`Đã tạo gian phòng di sản mới: ${newRoom.name}!`, 'success');
+              const isMultiScene = Boolean(newRoom.scenes && newRoom.scenes.length > 1);
+              showToast(
+                isMultiScene
+                  ? `Đã ghép góc đứng phụ vào gian phòng "${newRoom.name}" (${newRoom.scenes?.length} góc 360°)!`
+                  : `Đã tạo gian phòng di sản mới: ${newRoom.name}!`,
+                'success'
+              );
+              window.dispatchEvent(
+                new CustomEvent('museum:rooms_updated', {
+                  detail: { action: isMultiScene ? 'update' : 'create', room: newRoom }
+                })
+              );
               fetchHistory(true);
             }}
           />

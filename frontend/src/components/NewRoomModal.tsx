@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import {
   X,
   Upload,
@@ -217,11 +218,11 @@ export const NewRoomModal: React.FC<NewRoomModalProps> = ({
     onClose();
   };
 
-  return (
+  const modalContent = (
     <div
       className="modal-backdrop"
       style={{
-        zIndex: 1200,
+        zIndex: 2000,
         position: 'fixed',
         inset: 0,
         backgroundColor: 'rgba(0, 0, 0, 0.78)',
@@ -229,16 +230,20 @@ export const NewRoomModal: React.FC<NewRoomModalProps> = ({
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        padding: '12px'
+        padding: '10px',
+        boxSizing: 'border-box',
+        overflowX: 'hidden',
+        overflowY: 'auto'
       }}
       onClick={handleClose}
     >
       <div
         className="modal-card"
         style={{
-          maxWidth: 580,
+          maxWidth: 'min(580px, calc(100vw - 20px))',
           width: '100%',
-          maxHeight: '92vh',
+          minWidth: 0,
+          maxHeight: 'calc(100dvh - 20px)',
           height: 'auto',
           display: 'flex',
           flexDirection: 'column',
@@ -246,7 +251,9 @@ export const NewRoomModal: React.FC<NewRoomModalProps> = ({
           borderRadius: 'var(--radius-lg, 12px)',
           border: '1px solid var(--border-color)',
           overflow: 'hidden',
-          boxShadow: 'var(--shadow-lg)'
+          boxShadow: 'var(--shadow-lg)',
+          boxSizing: 'border-box',
+          margin: 'auto'
         }}
         onClick={(e) => e.stopPropagation()}
       >
@@ -254,18 +261,20 @@ export const NewRoomModal: React.FC<NewRoomModalProps> = ({
         <div
           className="modal-header"
           style={{
-            padding: '14px 18px',
+            padding: '12px 16px',
             borderBottom: '1px solid var(--border-color)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
+            gap: 8,
             flexShrink: 0,
-            backgroundColor: 'var(--bg-surface)'
+            backgroundColor: 'var(--bg-surface)',
+            boxSizing: 'border-box'
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Globe size={18} style={{ color: 'var(--accent-gold)' }} />
-            <h2 className="modal-title" style={{ fontSize: '16px', margin: 0, fontWeight: 600, color: 'var(--heading-color)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flex: 1 }}>
+            <Globe size={18} style={{ color: 'var(--accent-gold)', flexShrink: 0 }} />
+            <h2 className="modal-title" style={{ fontSize: '15.5px', margin: 0, fontWeight: 600, color: 'var(--heading-color)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {t('rooms.addNewRoomTitle', 'Thêm gian phòng trưng bày mới')}
             </h2>
           </div>
@@ -288,6 +297,8 @@ export const NewRoomModal: React.FC<NewRoomModalProps> = ({
             flexDirection: 'column',
             flex: 1,
             minHeight: 0,
+            minWidth: 0,
+            width: '100%',
             overflow: 'hidden'
           }}
         >
@@ -295,11 +306,16 @@ export const NewRoomModal: React.FC<NewRoomModalProps> = ({
             className="modal-body"
             style={{
               flex: 1,
+              minHeight: 0,
+              minWidth: 0,
+              width: '100%',
               overflowY: 'auto',
-              padding: '16px 18px',
+              overflowX: 'hidden',
+              padding: '14px 16px',
               display: 'flex',
               flexDirection: 'column',
-              gap: 14
+              gap: 14,
+              boxSizing: 'border-box'
             }}
           >
             {error && (
@@ -319,12 +335,35 @@ export const NewRoomModal: React.FC<NewRoomModalProps> = ({
 
             {/* Chọn chế độ: Tạo phòng mới hoặc Thêm góc đứng phụ (Multi-Scene) vào phòng có sẵn */}
             {existingRooms.length > 0 && (
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6, background: 'var(--bg-subtle)', padding: 4, borderRadius: 'var(--radius-sm, 6px)', border: '1px solid var(--border-color)' }}>
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))',
+                  gap: 6,
+                  background: 'var(--bg-subtle)',
+                  padding: 4,
+                  borderRadius: 'var(--radius-sm, 6px)',
+                  border: '1px solid var(--border-color)',
+                  width: '100%',
+                  minWidth: 0,
+                  boxSizing: 'border-box'
+                }}
+              >
                 <button
                   type="button"
                   className={attachMode === 'create' ? 'btn btn-primary btn-sm' : 'btn btn-secondary btn-sm'}
                   onClick={() => setAttachMode('create')}
-                  style={{ width: '100%', justifyContent: 'center', fontSize: 12.5 }}
+                  style={{
+                    width: '100%',
+                    minWidth: 0,
+                    justifyContent: 'center',
+                    fontSize: 12,
+                    whiteSpace: 'normal',
+                    textAlign: 'center',
+                    lineHeight: 1.3,
+                    padding: '7px 8px',
+                    height: 'auto'
+                  }}
                 >
                   Tạo gian phòng mới
                 </button>
@@ -332,21 +371,45 @@ export const NewRoomModal: React.FC<NewRoomModalProps> = ({
                   type="button"
                   className={attachMode === 'append_scene' ? 'btn btn-primary btn-sm' : 'btn btn-secondary btn-sm'}
                   onClick={() => setAttachMode('append_scene')}
-                  style={{ width: '100%', justifyContent: 'center', fontSize: 12.5 }}
+                  style={{
+                    width: '100%',
+                    minWidth: 0,
+                    justifyContent: 'center',
+                    fontSize: 12,
+                    whiteSpace: 'normal',
+                    textAlign: 'center',
+                    lineHeight: 1.3,
+                    padding: '7px 8px',
+                    height: 'auto'
+                  }}
                 >
-                  Ghép thêm góc phụ (Multi-Scene)
+                  Ghép góc phụ (Multi-Scene)
                 </button>
               </div>
             )}
 
             {attachMode === 'append_scene' ? (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: '12px 14px', borderRadius: 'var(--radius-md, 8px)', background: 'var(--bg-subtle)', border: '1px solid var(--border-color)' }}>
-                <div className="form-group">
+              <div
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 12,
+                  padding: '12px',
+                  borderRadius: 'var(--radius-md, 8px)',
+                  background: 'var(--bg-subtle)',
+                  border: '1px solid var(--border-color)',
+                  width: '100%',
+                  minWidth: 0,
+                  boxSizing: 'border-box'
+                }}
+              >
+                <div className="form-group" style={{ minWidth: 0, marginBottom: 0 }}>
                   <label className="form-label">Chọn gian phòng lớn hiện có *</label>
                   <select
                     className="form-control"
                     value={targetRoomId}
                     onChange={(e) => setTargetRoomId(e.target.value)}
+                    style={{ width: '100%', maxWidth: '100%', minWidth: 0, boxSizing: 'border-box' }}
                   >
                     {existingRooms.map((rm) => (
                       <option key={rm.id} value={rm.id}>
@@ -356,31 +419,33 @@ export const NewRoomModal: React.FC<NewRoomModalProps> = ({
                   </select>
                 </div>
 
-                <div className="form-group">
+                <div className="form-group" style={{ minWidth: 0, marginBottom: 0 }}>
                   <label className="form-label">Tên góc đứng / Khu vực nhỏ bên trong</label>
                   <input
                     type="text"
                     className="form-control"
                     value={sceneName}
                     onChange={(e) => setSceneName(e.target.value)}
-                    placeholder="Ví dụ: Khu vực phía trong, Ngách trưng bày bên phải..."
+                    placeholder="VD: Khu vực phía trong, Ngách bên phải..."
+                    style={{ width: '100%', maxWidth: '100%', minWidth: 0, boxSizing: 'border-box' }}
                   />
                 </div>
 
-                <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, color: 'var(--text-main)', cursor: 'pointer' }}>
+                <label style={{ display: 'flex', alignItems: 'flex-start', gap: 8, fontSize: 12.5, color: 'var(--text-main)', cursor: 'pointer', lineHeight: 1.4 }}>
                   <input
                     type="checkbox"
                     checked={autoLinkFromMain}
                     onChange={(e) => setAutoLinkFromMain(e.target.checked)}
+                    style={{ marginTop: 3, flexShrink: 0 }}
                   />
                   <span>Tự động đặt mũi tên đi lại 2 chiều với góc nhìn chính (có thể chỉnh vị trí trong Studio 360°)</span>
                 </label>
               </div>
             ) : (
             <>
-            {/* Mã phòng & Tên gian - Tự co giãn theo màn hình điện thoại */}
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: 12 }}>
-              <div className="form-group">
+            {/* Mã phòng & Tên gian - Tự xuống dòng an toàn trên mobile */}
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 12, width: '100%', minWidth: 0 }}>
+              <div className="form-group" style={{ minWidth: 0, marginBottom: 0 }}>
                 <label className="form-label">{t('rooms.roomCode', 'Mã phòng')} *</label>
                 <input
                   type="text"
@@ -388,11 +453,12 @@ export const NewRoomModal: React.FC<NewRoomModalProps> = ({
                   value={code}
                   onChange={(e) => setCode(e.target.value)}
                   placeholder="P-101, P-201..."
+                  style={{ width: '100%', maxWidth: '100%', minWidth: 0, boxSizing: 'border-box' }}
                   required
                 />
               </div>
 
-              <div className="form-group">
+              <div className="form-group" style={{ minWidth: 0, marginBottom: 0 }}>
                 <label className="form-label">{t('rooms.roomName', 'Tên gian trưng bày')} *</label>
                 <input
                   type="text"
@@ -400,14 +466,15 @@ export const NewRoomModal: React.FC<NewRoomModalProps> = ({
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder={t('rooms.roomNamePlaceholder', 'Ví dụ: Gian Văn hóa Óc Eo...')}
+                  style={{ width: '100%', maxWidth: '100%', minWidth: 0, boxSizing: 'border-box' }}
                   required
                 />
               </div>
             </div>
 
             {/* Chuyên đề trưng bày */}
-            <div className="form-group">
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
+            <div className="form-group" style={{ minWidth: 0, marginBottom: 0 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6, marginBottom: 6 }}>
                 <label className="form-label" style={{ margin: 0 }}>{t('rooms.exhibitionTopic', 'Chuyên đề trưng bày')} *</label>
                 <button
                   type="button"
@@ -424,6 +491,7 @@ export const NewRoomModal: React.FC<NewRoomModalProps> = ({
                 className="form-control"
                 value={period}
                 onChange={(e) => setPeriod(e.target.value)}
+                style={{ width: '100%', maxWidth: '100%', minWidth: 0, boxSizing: 'border-box' }}
                 required
               >
                 <option value="">{t('rooms.selectTopic', '-- Chọn chuyên đề trưng bày --')}</option>
@@ -434,7 +502,7 @@ export const NewRoomModal: React.FC<NewRoomModalProps> = ({
             </div>
 
             {/* Giới thiệu tổng quan */}
-            <div className="form-group">
+            <div className="form-group" style={{ minWidth: 0, marginBottom: 0 }}>
               <label className="form-label">{t('rooms.generalIntro', 'Giới thiệu tổng quan')}</label>
               <textarea
                 className="form-control"
@@ -442,7 +510,7 @@ export const NewRoomModal: React.FC<NewRoomModalProps> = ({
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
                 placeholder={t('rooms.generalIntroPlaceholder', 'Mô tả tóm tắt nội dung, hiện vật trưng bày trong gian phòng...')}
-                style={{ resize: 'vertical' }}
+                style={{ resize: 'vertical', width: '100%', maxWidth: '100%', minWidth: 0, boxSizing: 'border-box' }}
               />
             </div>
             </>
@@ -479,7 +547,10 @@ export const NewRoomModal: React.FC<NewRoomModalProps> = ({
                       cursor: 'pointer',
                       color: 'var(--text-main)',
                       textAlign: 'left',
-                      gap: 10
+                      gap: 10,
+                      minWidth: 0,
+                      maxWidth: '100%',
+                      boxSizing: 'border-box'
                     }}
                   >
                     {selectedPano ? (
@@ -503,7 +574,7 @@ export const NewRoomModal: React.FC<NewRoomModalProps> = ({
                           <div style={{ fontSize: '12.5px', fontWeight: 600, color: 'var(--text-main)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                             {selectedPano.filename}
                           </div>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: '11px', color: 'var(--text-muted)' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6, fontSize: '11px', color: 'var(--text-muted)' }}>
                             {selectedPano.date && <span>{selectedPano.date}</span>}
                             {selectedPano.isUsed || (selectedPano.usedInRooms && selectedPano.usedInRooms.length > 0) ? (
                               <span style={{ color: 'var(--text-muted)' }}>• Đã dùng: {selectedPano.usedInRooms?.join(', ')}</span>
@@ -514,9 +585,9 @@ export const NewRoomModal: React.FC<NewRoomModalProps> = ({
                         </div>
                       </div>
                     ) : (
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: 'var(--text-muted)', fontSize: '12px' }}>
-                        <ImageIcon size={15} style={{ color: 'var(--accent-gold)' }} />
-                        <span>-- Chọn ảnh từ Kho 360° ({unusedPanos.length} chưa dùng / {panoramas.length} tổng) --</span>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: 'var(--text-muted)', fontSize: '12px', minWidth: 0, flex: 1 }}>
+                        <ImageIcon size={15} style={{ color: 'var(--accent-gold)', flexShrink: 0 }} />
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>-- Chọn ảnh từ Kho 360° ({unusedPanos.length} chưa dùng / {panoramas.length} tổng) --</span>
                       </div>
                     )}
                     <ChevronDown
@@ -695,14 +766,14 @@ export const NewRoomModal: React.FC<NewRoomModalProps> = ({
               )}
 
               {/* Tùy chọn 2 & 3: Tải tệp lên hoặc Dán đường dẫn trực tiếp */}
-              <div style={{ display: 'flex', gap: 8, alignItems: 'stretch' }}>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'stretch', flexWrap: 'wrap', width: '100%', minWidth: 0 }}>
                 <input
                   type="text"
                   className="form-control"
                   value={panoramaUrl}
                   onChange={(e) => setPanoramaUrl(e.target.value)}
                   placeholder="Dán URL ảnh 360° hoặc tải tệp bên phải..."
-                  style={{ fontSize: 12.5, flex: 1 }}
+                  style={{ fontSize: 12.5, flex: '1 1 180px', minWidth: 0, width: '100%', boxSizing: 'border-box' }}
                   required
                 />
 
@@ -815,4 +886,6 @@ export const NewRoomModal: React.FC<NewRoomModalProps> = ({
       />
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalContent, document.body) : modalContent;
 };

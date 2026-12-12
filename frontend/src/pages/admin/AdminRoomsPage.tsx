@@ -1398,16 +1398,64 @@ export const AdminRoomsPage: React.FC<AdminRoomsPageProps> = ({
                       <div className="room-desc" title={room.description}>{localize(room, 'description', room.description) || 'Chưa có thông tin mô tả chi tiết cho phòng này.'}</div>
 
                       {/* Thông số thực tế từ DB */}
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '11px', color: 'var(--text-muted)', padding: '6px 0', borderTop: '1px dashed var(--border-color)' }}>
-                        <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                          <QrCode size={11} style={{ color: 'var(--accent-gold)' }} />
-                          <span>{(room.qrScanCount || 0).toLocaleString('vi-VN')} {t('rooms.scans', 'lượt quét')}</span>
-                        </span>
-                        <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                          <Layers size={11} />
-                          <span>{room.scenesCount || 1} {t('rooms.angle360', 'góc 360°')}</span>
-                        </span>
-                      </div>
+                      {(() => {
+                        const sceneCount =
+                          room.scenes && room.scenes.length > 0 ? room.scenes.length : room.scenesCount || 1;
+                        return (
+                          <>
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '11px', color: 'var(--text-muted)', padding: '6px 0', borderTop: '1px dashed var(--border-color)' }}>
+                              <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                                <QrCode size={11} style={{ color: 'var(--accent-gold)' }} />
+                                <span>{(room.qrScanCount || 0).toLocaleString('vi-VN')} {t('rooms.scans', 'lượt quét')}</span>
+                              </span>
+                              <span
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: 4,
+                                  color: sceneCount > 1 ? 'var(--accent-gold)' : 'var(--text-muted)',
+                                  fontWeight: sceneCount > 1 ? 700 : 500
+                                }}
+                              >
+                                <Layers size={11} />
+                                <span>{sceneCount} {t('rooms.angle360', 'góc 360°')}</span>
+                              </span>
+                            </div>
+
+                            {room.scenes && room.scenes.length > 1 && (
+                              <div
+                                style={{
+                                  display: 'flex',
+                                  flexWrap: 'wrap',
+                                  gap: 4,
+                                  paddingBottom: 6
+                                }}
+                                title="Danh sách các góc đứng Multi-Scene trong gian phòng"
+                              >
+                                {room.scenes.map((sc, idx) => (
+                                  <span
+                                    key={sc.id || idx}
+                                    style={{
+                                      fontSize: '10.5px',
+                                      padding: '2px 6px',
+                                      borderRadius: 4,
+                                      background: idx === 0 ? 'rgba(212, 168, 106, 0.14)' : 'var(--bg-subtle)',
+                                      color: idx === 0 ? 'var(--accent-gold)' : 'var(--text-muted)',
+                                      border: '1px solid var(--border-color)',
+                                      maxWidth: '100%',
+                                      overflow: 'hidden',
+                                      textOverflow: 'ellipsis',
+                                      whiteSpace: 'nowrap'
+                                    }}
+                                  >
+                                    {idx + 1}. {sc.name}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                          </>
+                        );
+                      })()}
 
                       {/* Action buttons chuẩn mực, responsive đa tầng */}
                       <div className="room-card-actions-wrapper">
@@ -1534,8 +1582,26 @@ export const AdminRoomsPage: React.FC<AdminRoomsPageProps> = ({
                               style={{ width: 48, height: 48, borderRadius: 6, objectFit: 'cover', border: '1px solid var(--border-color)' }}
                             />
                             <div>
-                              <div style={{ fontWeight: 600, color: 'var(--heading-color)', fontSize: '13.5px' }}>
-                                {localize(room, 'name', room.name)}
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                <span style={{ fontWeight: 600, color: 'var(--heading-color)', fontSize: '13.5px' }}>
+                                  {localize(room, 'name', room.name)}
+                                </span>
+                                {(room.scenes && room.scenes.length > 1) && (
+                                  <span
+                                    style={{
+                                      fontSize: '10.5px',
+                                      fontWeight: 700,
+                                      color: 'var(--accent-gold)',
+                                      background: 'rgba(212, 168, 106, 0.12)',
+                                      border: '1px solid rgba(212, 168, 106, 0.32)',
+                                      padding: '1px 6px',
+                                      borderRadius: 4,
+                                      whiteSpace: 'nowrap'
+                                    }}
+                                  >
+                                    {room.scenes.length} góc
+                                  </span>
+                                )}
                               </div>
                               <div style={{ fontSize: '12px', color: 'var(--text-muted)', maxWidth: 280, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                                 {localize(room, 'description', room.description)}

@@ -446,7 +446,8 @@ export const AdminPanoramaStudio: React.FC<AdminPanoramaStudioProps> = ({
     yaw: h.yaw,
     type: 'info',
     text: h.title,
-    roomId: h.targetRoomId
+    roomId: h.targetRoomId,
+    sceneId: h.targetSceneId
   }));
 
   return (
@@ -467,13 +468,24 @@ export const AdminPanoramaStudio: React.FC<AdminPanoramaStudioProps> = ({
               gap: 6,
               background: 'var(--bg-surface)',
               border: '1px solid var(--border-color)',
-              padding: '4px 6px',
+              padding: '4px 8px',
               borderRadius: 'var(--radius-md, 8px)',
               boxShadow: '0 8px 24px rgba(0, 0, 0, 0.28)',
-              maxWidth: '90%',
+              maxWidth: 'calc(100% - 24px)',
               overflowX: 'auto'
             }}
           >
+            <span
+              style={{
+                fontSize: 11,
+                fontWeight: 700,
+                color: 'var(--accent-gold)',
+                whiteSpace: 'nowrap',
+                paddingRight: 2
+              }}
+            >
+              Góc đứng:
+            </span>
             {roomScenes.map((sc, idx) => {
               const isAct = sc.id === (activeScene?.id || roomScenes[0].id);
               return (
@@ -542,9 +554,13 @@ export const AdminPanoramaStudio: React.FC<AdminPanoramaStudioProps> = ({
             hotspots={pannellumHotspots}
             onHotspotClick={(hs) => {
               const origin = displayedHotspots.find(
-                (h) => (h.targetRoomId && h.targetRoomId === hs.roomId) || h.title === hs.text
+                (h) =>
+                  (hs.sceneId && h.targetSceneId === hs.sceneId) ||
+                  (h.targetRoomId && h.targetRoomId === hs.roomId) ||
+                  h.title === hs.text
               );
               if (origin) handleHotspotClick(origin);
+              else if (hs.sceneId) setActiveSceneId(hs.sceneId);
               else if (hs.roomId) onNavigateRoom(hs.roomId);
             }}
             focusCoords={focusCoords}
@@ -836,6 +852,44 @@ export const AdminPanoramaStudio: React.FC<AdminPanoramaStudioProps> = ({
         {/* TAB 1: ĐIỂM LIÊN KẾT (HOTSPOTS) */}
         {activeTab === 'hotspots' && (
           <div className="studio-tab-body">
+            {roomScenes.length > 1 && (
+              <div
+                style={{
+                  margin: '10px 14px 0',
+                  padding: '8px 10px',
+                  borderRadius: 'var(--radius-sm, 6px)',
+                  background: 'var(--bg-subtle)',
+                  border: '1px solid var(--border-color)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6
+                }}
+              >
+                <div style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--accent-gold)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                  <span>Đang biên tập Multi-Scene ({roomScenes.length} góc)</span>
+                  <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                    {activeScene?.name || roomScenes[0].name}
+                  </span>
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                  {roomScenes.map((sc, idx) => {
+                    const isAct = sc.id === (activeScene?.id || roomScenes[0].id);
+                    return (
+                      <button
+                        key={sc.id}
+                        type="button"
+                        onClick={() => setActiveSceneId(sc.id)}
+                        className={isAct ? 'btn btn-primary btn-sm' : 'btn btn-secondary btn-sm'}
+                        style={{ fontSize: '11px', padding: '3px 8px', height: 'auto' }}
+                      >
+                        {idx + 1}. {sc.name}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             {/* Cụm cắm điểm mới */}
             <div className="studio-section" style={{ paddingBottom: 10 }}>
               <button

@@ -548,7 +548,11 @@ export const ClientRoomsPage: React.FC<ClientRoomsPageProps> = ({
                           />
                         )}
                         <div className="client-zigzag-badge-float">
-                          <span>{thumb ? t('rooms.ready360', '360° Sẵn sàng') : t('rooms.updating', 'Đang cập nhật')}</span>
+                          <span>
+                            {thumb
+                              ? `${t('rooms.ready360', '360° Sẵn sàng')}${room.scenes && room.scenes.length > 1 ? ` · ${room.scenes.length} góc` : ''}`
+                              : t('rooms.updating', 'Đang cập nhật')}
+                          </span>
                         </div>
                         {((room as any).artifactCount > 0 || hotspotCount > 0) && (
                           <div className="client-gallery-hotspot-pill">

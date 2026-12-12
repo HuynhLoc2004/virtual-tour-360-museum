@@ -24,7 +24,8 @@ import {
   Box,
   Sparkles,
   Layers,
-  Eye
+  Eye,
+  Navigation
 } from 'lucide-react';
 import { useClientTranslation } from '../../context/ClientTranslationContext';
 import '../../styles/client.css';
@@ -85,10 +86,35 @@ export const ClientTourView: React.FC<ClientTourViewProps> = ({
     [currentRoom.scenes]
   );
   const [activeSceneId, setActiveSceneId] = useState<string>(roomScenes[0]?.id || '');
+  const [sceneTransitionLabel, setSceneTransitionLabel] = useState<string | null>(null);
+  const sceneTransitionTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     setActiveSceneId(roomScenes[0]?.id || '');
+    setSceneTransitionLabel(null);
   }, [currentRoom.id]);
+
+  useEffect(() => {
+    return () => {
+      if (sceneTransitionTimerRef.current) {
+        window.clearTimeout(sceneTransitionTimerRef.current);
+      }
+    };
+  }, []);
+
+  const switchToScene = (targetSceneId: string) => {
+    if (!targetSceneId || targetSceneId === activeSceneId) return;
+    const nextSc = roomScenes.find((s) => s.id === targetSceneId);
+    setSelectedHotspot(null);
+    setActiveSceneId(targetSceneId);
+    if (nextSc) {
+      if (sceneTransitionTimerRef.current) window.clearTimeout(sceneTransitionTimerRef.current);
+      setSceneTransitionLabel(nextSc.name);
+      sceneTransitionTimerRef.current = window.setTimeout(() => {
+        setSceneTransitionLabel(null);
+      }, 950);
+    }
+  };
 
   const activeScene = React.useMemo(() => {
     if (roomScenes.length === 0) return null;
@@ -367,8 +393,7 @@ export const ClientTourView: React.FC<ClientTourViewProps> = ({
     if (hotspot.type === 'navigation' && hotspot.targetSceneId) {
       const exists = roomScenes.some((s) => s.id === hotspot.targetSceneId);
       if (exists) {
-        setSelectedHotspot(null);
-        setActiveSceneId(hotspot.targetSceneId);
+        switchToScene(hotspot.targetSceneId);
         return;
       }
     }
@@ -426,6 +451,7 @@ export const ClientTourView: React.FC<ClientTourViewProps> = ({
     type: (h.type === 'navigation' ? 'scene' : 'info') as 'scene' | 'info',
     text: localize(h, 'title', h.title),
     roomId: h.targetRoomId,
+    sceneId: h.targetSceneId,
     onClick: () => handleHotspotClick(h)
   }));
 
@@ -564,6 +590,7 @@ export const ClientTourView: React.FC<ClientTourViewProps> = ({
                 }}
               >
                 {currentRoom.code ? `${currentRoom.code} • ` : ''}{period}
+                {roomScenes.length > 1 && activeScene?.name ? ` • ${activeScene.name}` : ''}
               </div>
             </div>
 
@@ -571,6 +598,7 @@ export const ClientTourView: React.FC<ClientTourViewProps> = ({
               <Compass size={13} style={{ color: '#D4A86A', flexShrink: 0 }} />
               <span>
                 {currentRoom.code ? `[${currentRoom.code}] ` : ''}{sanitizeMuseumText(currentRoom.name)}
+                {roomScenes.length > 1 ? ` (${roomScenes.length} góc)` : ''}
               </span>
               <ChevronDown
                 size={12}
@@ -870,8 +898,27 @@ export const ClientTourView: React.FC<ClientTourViewProps> = ({
                           {r.code || '360'}
                         </div>
                         <div style={{ flex: 1, overflow: 'hidden' }}>
-                          <div style={{ fontSize: '12.5px', fontWeight: isSelected ? 600 : 500, color: isSelected ? '#D4A86A' : '#F3F4F6', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                            {rName}
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                            <div style={{ fontSize: '12.5px', fontWeight: isSelected ? 600 : 500, color: isSelected ? '#D4A86A' : '#F3F4F6', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 }}>
+                              {rName}
+                            </div>
+                            {r.scenes && r.scenes.length > 1 && (
+                              <span
+                                style={{
+                                  fontSize: '10px',
+                                  fontWeight: 700,
+                                  padding: '1px 6px',
+                                  borderRadius: 10,
+                                  background: 'rgba(212, 168, 106, 0.16)',
+                                  color: '#D4A86A',
+                                  border: '1px solid rgba(212, 168, 106, 0.35)',
+                                  whiteSpace: 'nowrap',
+                                  flexShrink: 0
+                                }}
+                              >
+                                {r.scenes.length} góc
+                              </span>
+                            )}
                           </div>
                           {rPeriod && (
                             <div style={{ fontSize: '11px', color: '#9CA3AF', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', marginTop: 1 }}>
@@ -973,10 +1020,16 @@ export const ClientTourView: React.FC<ClientTourViewProps> = ({
               hotspots={pannellumHotspots}
               onHotspotClick={(hs) => {
                 const origin = activeHotspots.find(
-                  (h) => (h.targetRoomId && h.targetRoomId === hs.roomId) || h.title === hs.text
+                  (h) =>
+                    (hs.sceneId && h.targetSceneId === hs.sceneId) ||
+                    (hs.roomId && h.targetRoomId === hs.roomId) ||
+                    localize(h, 'title', h.title) === hs.text ||
+                    h.title === hs.text
                 );
                 if (origin) {
                   handleHotspotClick(origin);
+                } else if (hs.sceneId) {
+                  switchToScene(hs.sceneId);
                 } else if (hs.roomId) {
                   const target = allRooms.find((r) => r.id === hs.roomId || r.code === hs.roomId);
                   if (target) onNavigateRoom(target);
@@ -989,46 +1042,94 @@ export const ClientTourView: React.FC<ClientTourViewProps> = ({
           )}
         </div>
 
-        {/* Thanh chuyển nhanh giữa các điểm đứng bên trong cùng 1 phòng (chỉ hiện khi phòng có >= 2 góc đứng) */}
-        {roomScenes.length > 1 && (
+        {/* Thông báo chuyển góc đứng mượt bên trong cùng phòng */}
+        {sceneTransitionLabel && (
           <div
             style={{
               position: 'absolute',
-              bottom: isMobileScreen ? 86 : 24,
+              top: isMobileScreen ? 112 : 124,
               left: '50%',
               transform: 'translateX(-50%)',
-              zIndex: 18,
+              zIndex: 115,
+              background: 'rgba(13, 17, 23, 0.92)',
+              backdropFilter: 'blur(14px)',
+              WebkitBackdropFilter: 'blur(14px)',
+              border: '1px solid rgba(212, 168, 106, 0.45)',
+              color: '#FDE68A',
+              padding: '6px 14px',
+              borderRadius: 999,
+              fontSize: '12px',
+              fontWeight: 600,
+              boxShadow: '0 8px 24px rgba(0,0,0,0.55)',
               display: 'flex',
               alignItems: 'center',
-              gap: 6,
-              background: 'rgba(18, 22, 30, 0.88)',
-              border: '1px solid rgba(212, 168, 106, 0.38)',
-              padding: '5px 8px',
+              gap: 7,
+              pointerEvents: 'none',
+              whiteSpace: 'nowrap'
+            }}
+          >
+            <Navigation size={13} style={{ color: '#D4A86A' }} />
+            <span>Góc đứng: {sceneTransitionLabel}</span>
+          </div>
+        )}
+
+        {/* Thanh chuyển nhanh giữa các điểm đứng bên trong cùng 1 phòng (đặt ngay dưới header để không đụng thanh công cụ Pannellum phía dưới) */}
+        {roomScenes.length > 1 && (
+          <div
+            className="client-tour-scene-bar"
+            style={{
+              position: 'absolute',
+              top: isMobileScreen ? 62 : 74,
+              left: '50%',
+              transform: 'translateX(-50%)',
+              zIndex: 45,
+              display: 'flex',
+              alignItems: 'center',
+              gap: 5,
+              background: 'rgba(13, 17, 23, 0.86)',
+              border: '1px solid rgba(212, 168, 106, 0.35)',
+              padding: '4px 6px',
               borderRadius: 999,
               backdropFilter: 'blur(16px)',
               WebkitBackdropFilter: 'blur(16px)',
-              maxWidth: '92%',
+              maxWidth: 'calc(100vw - 24px)',
               overflowX: 'auto',
-              boxShadow: '0 12px 32px rgba(0, 0, 0, 0.55)'
+              boxShadow: '0 8px 28px rgba(0, 0, 0, 0.45)'
             }}
           >
+            {!isMobileScreen && (
+              <span
+                style={{
+                  fontSize: 11,
+                  fontWeight: 600,
+                  color: '#D4A86A',
+                  paddingLeft: 8,
+                  paddingRight: 2,
+                  whiteSpace: 'nowrap',
+                  flexShrink: 0
+                }}
+              >
+                Góc đứng:
+              </span>
+            )}
             {roomScenes.map((sc, idx) => {
               const isAct = sc.id === (activeScene?.id || roomScenes[0].id);
               return (
                 <button
                   key={sc.id}
                   type="button"
-                  onClick={() => setActiveSceneId(sc.id)}
+                  onClick={() => switchToScene(sc.id)}
                   style={{
-                    padding: '5px 12px',
+                    padding: isMobileScreen ? '4px 10px' : '4px 12px',
                     borderRadius: 999,
-                    border: isAct ? '1px solid rgba(212, 168, 106, 0.6)' : '1px solid transparent',
+                    border: isAct ? '1px solid rgba(212, 168, 106, 0.65)' : '1px solid transparent',
                     cursor: 'pointer',
-                    fontSize: 12,
+                    fontSize: isMobileScreen ? 11.5 : 12,
                     fontWeight: 600,
                     whiteSpace: 'nowrap',
+                    flexShrink: 0,
                     background: isAct ? 'var(--accent-gold, #D4A86A)' : 'transparent',
-                    color: isAct ? '#11141C' : 'rgba(255, 255, 255, 0.88)',
+                    color: isAct ? '#11141C' : '#E5E7EB',
                     transition: 'all 0.2s ease'
                   }}
                 >

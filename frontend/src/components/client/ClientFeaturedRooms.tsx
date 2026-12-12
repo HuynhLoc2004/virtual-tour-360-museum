@@ -168,7 +168,7 @@ export const ClientFeaturedRooms: React.FC<ClientFeaturedRoomsProps> = ({
                       />
                     )}
                     <div className="client-room-gallery-badge">
-                      <span>360° Tour</span>
+                      <span>{room.scenes && room.scenes.length > 1 ? `360° Tour · ${room.scenes.length} góc` : '360° Tour'}</span>
                     </div>
                   </div>
 

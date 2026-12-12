@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
-import { X, Upload, Image as ImageIcon, Loader2, Check, Globe, Layers, Volume2 } from 'lucide-react';
-import { MuseumRoom, RoomTranslation, TopicItem } from '../types';
+import { createPortal } from 'react-dom';
+import { X, Upload, Image as ImageIcon, Loader2, Check, Globe, Layers, Volume2, Plus, Trash2, Compass } from 'lucide-react';
+import { MuseumRoom, RoomTranslation, TopicItem, RoomScene } from '../types';
 import { api } from '../services/api';
 import { LocalizedTabEditor } from './LocalizedTabEditor';
 import { TopicManagementModal } from './TopicManagementModal';
@@ -25,6 +26,18 @@ export const EditRoomModal: React.FC<EditRoomModalProps> = ({ room, onClose, onU
   const [uploading, setUploading] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // State quản lý Multi-Scene (nhiều góc đứng trong cùng 1 phòng)
+  const [scenes, setScenes] = useState<RoomScene[]>(() =>
+    Array.isArray(room.scenes) ? room.scenes : []
+  );
+  const [showAddSceneForm, setShowAddSceneForm] = useState(false);
+  const [newSceneName, setNewSceneName] = useState('');
+  const [newSceneUrl, setNewSceneUrl] = useState('');
+  const [autoLinkNewScene, setAutoLinkNewScene] = useState(true);
+  const [uploadingScene, setUploadingScene] = useState(false);
+  const [savingScene, setSavingScene] = useState(false);
+  const [deletingSceneId, setDeletingSceneId] = useState<string | null>(null);
 
   useEffect(() => {
     let isMounted = true;
@@ -76,6 +89,20 @@ export const EditRoomModal: React.FC<EditRoomModalProps> = ({ room, onClose, onU
       // Tuyệt đối không mock: Chỉ true khi thực sự có ít nhất một ngôn ngữ chứa file âm thanh audioUrl
       const hasAudio = Object.values(translations).some(t => Boolean(t.audioUrl && t.audioUrl.trim()));
 
+      // Đồng bộ scenes (nếu phòng đã có >= 1 scene) với tên mới chỉnh sửa và URL góc chính
+      const syncedScenes =
+        scenes.length > 0
+          ? scenes.map((sc, idx) =>
+              idx === 0
+                ? {
+                    ...sc,
+                    panoramaUrl: panoramaUrl.trim(),
+                    thumbnailUrl: sc.thumbnailUrl || panoramaUrl.trim()
+                  }
+                : sc
+            )
+          : undefined;
+
       const updated = await api.updateRoom(room.id, {
         code: code.trim(),
         name: name.trim(),
@@ -89,7 +116,8 @@ export const EditRoomModal: React.FC<EditRoomModalProps> = ({ room, onClose, onU
         translations,
         aiScript: syncedScript,
         aiVoiceEnabled: hasAudio,
-        aiKnowledgePrompt: room.aiKnowledgePrompt || description.trim()
+        aiKnowledgePrompt: room.aiKnowledgePrompt || description.trim(),
+        ...(syncedScenes ? { scenes: syncedScenes, scenesCount: syncedScenes.length } : {})
       });
       onUpdated(updated);
     } catch (err: any) {
@@ -99,41 +127,103 @@ export const EditRoomModal: React.FC<EditRoomModalProps> = ({ room, onClose, onU
   };
 
   const handleClose = () => {
-    if (loading || uploading) return;
+    if (loading || uploading || savingScene || uploadingScene) return;
     onClose();
   };
 
-  return (
+  const handleSceneFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      setUploadingScene(true);
+      setError(null);
+      const res = await api.uploadPanorama(file);
+      setNewSceneUrl(res.url);
+    } catch (err: any) {
+      setError(err.message || 'Lỗi khi tải ảnh góc phụ lên');
+    } finally {
+      setUploadingScene(false);
+    }
+  };
+
+  const handleAddSubScene = async () => {
+    if (!newSceneUrl.trim()) {
+      setError('Vui lòng cung cấp ảnh hoặc video 360° cho góc đứng phụ');
+      return;
+    }
+    try {
+      setSavingScene(true);
+      setError(null);
+      const updated = await api.addRoomScene(room.id, {
+        name: newSceneName.trim() || `Khu vực ${Math.max(scenes.length, 1) + 1}`,
+        panoramaUrl: newSceneUrl.trim(),
+        thumbnailUrl: newSceneUrl.trim(),
+        autoLinkFromMain: autoLinkNewScene
+      });
+      setScenes(Array.isArray(updated.scenes) ? updated.scenes : []);
+      setNewSceneName('');
+      setNewSceneUrl('');
+      setShowAddSceneForm(false);
+      onUpdated(updated);
+    } catch (err: any) {
+      setError(err.message || 'Lỗi thêm góc đứng mới vào phòng');
+    } finally {
+      setSavingScene(false);
+    }
+  };
+
+  const handleDeleteSubScene = async (sceneId: string) => {
+    try {
+      setDeletingSceneId(sceneId);
+      setError(null);
+      const updated = await api.deleteRoomScene(room.id, sceneId);
+      setScenes(Array.isArray(updated.scenes) ? updated.scenes : []);
+      onUpdated(updated);
+    } catch (err: any) {
+      setError(err.message || 'Lỗi xóa góc đứng phụ');
+    } finally {
+      setDeletingSceneId(null);
+    }
+  };
+
+  const modalContent = (
     <div
       className="modal-backdrop"
-      style={{ zIndex: 1100 }}
+      style={{ zIndex: 2000, padding: '10px', boxSizing: 'border-box', overflowX: 'hidden', overflowY: 'auto' }}
+      onClick={handleClose}
     >
       <div
         className="modal-card"
         style={{
-          maxWidth: 760,
+          maxWidth: 'min(760px, calc(100vw - 20px))',
           width: '100%',
-          maxHeight: 'min(90vh, 800px)',
+          minWidth: 0,
+          maxHeight: 'calc(100dvh - 20px)',
           display: 'flex',
-          flexDirection: 'column'
+          flexDirection: 'column',
+          boxSizing: 'border-box',
+          overflow: 'hidden',
+          margin: 'auto'
         }}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="modal-header">
-          <h2 className="modal-title">Chỉnh sửa gian phòng: {room.name}</h2>
+          <h2 className="modal-title" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            Chỉnh sửa gian phòng: {room.name}
+          </h2>
           <button
             type="button"
             className="modal-close-btn"
             onClick={handleClose}
-            disabled={loading || uploading}
+            disabled={loading || uploading || savingScene || uploadingScene}
             aria-label="Đóng"
           >
             <X size={18} />
           </button>
         </div>
 
-        <form onSubmit={handleSubmit}>
-          <div className="modal-body" style={{ maxHeight: '72vh', overflowY: 'auto' }}>
+        <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, minWidth: 0, overflow: 'hidden' }}>
+          <div className="modal-body" style={{ flex: 1, minHeight: 0, minWidth: 0, overflowY: 'auto', overflowX: 'hidden', boxSizing: 'border-box' }}>
             {error && (
               <div
                 style={{
@@ -327,6 +417,203 @@ export const EditRoomModal: React.FC<EditRoomModalProps> = ({ room, onClose, onU
               </div>
             )}
 
+            {/* Quản lý các điểm đứng Multi-Scene 360° trong cùng gian phòng */}
+            <div style={{ marginTop: 18, borderTop: '1px solid var(--border-color)', paddingTop: 16 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <Compass size={16} style={{ color: 'var(--accent-gold)', flexShrink: 0 }} />
+                  <div>
+                    <div style={{ fontSize: '13.5px', fontWeight: 700, color: 'var(--heading-color)' }}>
+                      Các góc đứng trong phòng (Multi-Scene 360°)
+                    </div>
+                    <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
+                      Thêm nhiều vị trí chụp bên trong cùng 1 phòng để khách bước tới từng góc trưng bày
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => setShowAddSceneForm((prev) => !prev)}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 5, whiteSpace: 'nowrap' }}
+                >
+                  <Plus size={13} style={{ color: 'var(--accent-gold)' }} />
+                  <span>{showAddSceneForm ? 'Đóng khung thêm' : 'Thêm góc đứng phụ'}</span>
+                </button>
+              </div>
+
+              {/* Danh sách góc đứng hiện có */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                {scenes.length <= 1 && (
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 10,
+                      padding: '8px 12px',
+                      borderRadius: 'var(--radius-sm, 6px)',
+                      background: 'var(--bg-subtle)',
+                      border: '1px solid var(--border-color)',
+                      fontSize: 12.5
+                    }}
+                  >
+                    <span style={{ color: 'var(--text-main)', fontWeight: 600 }}>
+                      1. {scenes[0]?.name || 'Khu vực chính (Cửa vào)'}
+                    </span>
+                    <span style={{ fontSize: '11px', color: 'var(--accent-gold)', fontWeight: 600 }}>
+                      Góc mặc định
+                    </span>
+                  </div>
+                )}
+
+                {scenes.length > 1 &&
+                  scenes.map((sc, idx) => (
+                    <div
+                      key={sc.id}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 8,
+                        padding: '8px 10px',
+                        borderRadius: 'var(--radius-sm, 6px)',
+                        background: 'var(--bg-subtle)',
+                        border: '1px solid var(--border-color)',
+                        flexWrap: 'wrap'
+                      }}
+                    >
+                      <span
+                        style={{
+                          fontSize: 11,
+                          fontWeight: 700,
+                          padding: '2px 7px',
+                          borderRadius: 4,
+                          background: idx === 0 ? 'rgba(212, 168, 106, 0.2)' : 'var(--bg-surface)',
+                          color: idx === 0 ? 'var(--accent-gold)' : 'var(--text-muted)',
+                          border: '1px solid var(--border-color)',
+                          flexShrink: 0
+                        }}
+                      >
+                        #{idx + 1}
+                      </span>
+                      <input
+                        type="text"
+                        className="form-control"
+                        value={sc.name}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setScenes((prev) =>
+                            prev.map((item) => (item.id === sc.id ? { ...item, name: val } : item))
+                          );
+                        }}
+                        style={{ flex: '1 1 180px', minWidth: 0, fontSize: 12.5, padding: '6px 10px' }}
+                        placeholder="Tên góc đứng..."
+                      />
+                      {idx === 0 ? (
+                        <span style={{ fontSize: '11px', color: 'var(--accent-gold)', fontWeight: 600, whiteSpace: 'nowrap' }}>
+                          Góc chính
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => handleDeleteSubScene(sc.id)}
+                          disabled={deletingSceneId === sc.id}
+                          style={{ color: 'var(--error, #ef4444)', borderColor: 'var(--error-border, rgba(239,68,68,0.3))', padding: '5px 9px', flexShrink: 0 }}
+                          title="Xóa góc đứng phụ này"
+                        >
+                          {deletingSceneId === sc.id ? <Loader2 size={13} className="spin" /> : <Trash2 size={13} />}
+                        </button>
+                      )}
+                    </div>
+                  ))}
+              </div>
+
+              {/* Form inline thêm góc đứng phụ mới */}
+              {showAddSceneForm && (
+                <div
+                  style={{
+                    marginTop: 10,
+                    padding: '12px',
+                    borderRadius: 'var(--radius-md, 8px)',
+                    background: 'var(--bg-subtle)',
+                    border: '1px solid var(--accent-gold)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 10
+                  }}
+                >
+                  <div className="form-group" style={{ marginBottom: 0 }}>
+                    <label className="form-label" style={{ fontSize: 12 }}>Tên góc đứng mới</label>
+                    <input
+                      type="text"
+                      className="form-control"
+                      value={newSceneName}
+                      onChange={(e) => setNewSceneName(e.target.value)}
+                      placeholder="VD: Khu vực phía trong, Tủ hiện vật gốm..."
+                      style={{ fontSize: 12.5 }}
+                    />
+                  </div>
+
+                  <div className="form-group" style={{ marginBottom: 0 }}>
+                    <label className="form-label" style={{ fontSize: 12 }}>Ảnh Panorama 360° cho góc đứng mới *</label>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                      <input
+                        type="url"
+                        className="form-control"
+                        value={newSceneUrl}
+                        onChange={(e) => setNewSceneUrl(e.target.value)}
+                        placeholder="Dán URL hoặc tải ảnh 360° lên..."
+                        style={{ flex: '1 1 180px', minWidth: 0, fontSize: 12.5 }}
+                      />
+                      <label className="btn btn-secondary btn-sm" style={{ cursor: uploadingScene ? 'wait' : 'pointer', whiteSpace: 'nowrap', flexShrink: 0 }}>
+                        <Upload size={13} />
+                        <span>{uploadingScene ? 'Đang tải...' : 'Tải ảnh'}</span>
+                        <input
+                          type="file"
+                          accept="image/*,video/*"
+                          style={{ display: 'none' }}
+                          onChange={handleSceneFileUpload}
+                          disabled={uploadingScene}
+                        />
+                      </label>
+                    </div>
+                  </div>
+
+                  <label style={{ display: 'flex', alignItems: 'flex-start', gap: 8, fontSize: 12, color: 'var(--text-main)', cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={autoLinkNewScene}
+                      onChange={(e) => setAutoLinkNewScene(e.target.checked)}
+                      style={{ marginTop: 2 }}
+                    />
+                    <span>Tự động gắn mũi tên đi lại 2 chiều với góc chính (chỉnh vị trí chi tiết trong Studio 360°)</span>
+                  </label>
+
+                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => setShowAddSceneForm(false)}
+                      disabled={savingScene}
+                    >
+                      Đóng
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={handleAddSubScene}
+                      disabled={savingScene || uploadingScene || !newSceneUrl.trim()}
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
+                    >
+                      {savingScene ? <Loader2 size={13} className="spin" /> : <Plus size={13} />}
+                      <span>Lưu góc đứng vào phòng</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
             {/* Chỉ dẫn sang tính năng Thuyết minh chuyên biệt */}
             <div style={{ marginTop: 20, borderTop: '1px solid var(--border-color)', paddingTop: 16 }}>
               <div style={{
@@ -400,4 +687,6 @@ export const EditRoomModal: React.FC<EditRoomModalProps> = ({ room, onClose, onU
       />
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalContent, document.body) : modalContent;
 };
