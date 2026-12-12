@@ -235,10 +235,10 @@ export async function pgUpsertArtifact(artifact: any) {
         id, code, name, room_id, room_code, topic_id, category, period, origin,
         description, dimensions, images, thumbnail_url, original_photo_url, angle_photos,
         model_3d_url, audio_narration_url, voice_language, qr_code_url, status,
-        processing_status, processing_error, model_metadata, translations,
+        processing_status, processing_error, model_metadata, translations, visual_fingerprint,
         order_index, mongo_id, updated_at
       )
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, CURRENT_TIMESTAMP)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, CURRENT_TIMESTAMP)
       ON CONFLICT (id) DO UPDATE SET
         code = EXCLUDED.code,
         name = EXCLUDED.name,
@@ -271,6 +271,11 @@ export async function pgUpsertArtifact(artifact: any) {
           THEN COALESCE(artifacts.translations, '{}'::jsonb) || EXCLUDED.translations
           ELSE artifacts.translations
         END,
+        visual_fingerprint = CASE
+          WHEN EXCLUDED.visual_fingerprint IS NOT NULL AND EXCLUDED.visual_fingerprint::text != '{}'
+          THEN EXCLUDED.visual_fingerprint
+          ELSE artifacts.visual_fingerprint
+        END,
         order_index = EXCLUDED.order_index,
         mongo_id = COALESCE(EXCLUDED.mongo_id, artifacts.mongo_id),
         updated_at = CURRENT_TIMESTAMP;
@@ -299,6 +304,7 @@ export async function pgUpsertArtifact(artifact: any) {
       artifact.processingError || '',
       JSON.stringify(artifact.modelMetadata || {}),
       JSON.stringify(artifact.translations || {}),
+      JSON.stringify(artifact.visualFingerprint || {}),
       artifact.orderIndex ?? 0,
       mongoId
     ]);
@@ -1153,6 +1159,7 @@ export async function runStartupDataSync() {
             processingError: row.processing_error,
             modelMetadata: typeof row.model_metadata === 'string' ? JSON.parse(row.model_metadata || '{}') : (row.model_metadata || {}),
             translations: typeof row.translations === 'string' ? JSON.parse(row.translations || '{}') : (row.translations || {}),
+            visualFingerprint: typeof row.visual_fingerprint === 'string' ? JSON.parse(row.visual_fingerprint || '{}') : (row.visual_fingerprint || {}),
             orderIndex: row.order_index ?? 0
           }
         }, { upsert: true });
@@ -1195,6 +1202,10 @@ export async function runStartupDataSync() {
           effectiveAudio = mergedTrans.vi?.audioNarrationUrl || '';
         }
 
+        const pgVisualFp = typeof row.visual_fingerprint === 'string' ? JSON.parse(row.visual_fingerprint || '{}') : (row.visual_fingerprint || {});
+        const mongoVisualFp: any = mongoDoc?.visualFingerprint || {};
+        const effectiveVisualFp = (mongoVisualFp?.clipEmbedding?.length ? mongoVisualFp : pgVisualFp) || {};
+
         await ArtifactModel.updateOne({ $or: [{ id: artId }, { code: row.code }] }, {
           $set: {
             id: artId,
@@ -1219,6 +1230,7 @@ export async function runStartupDataSync() {
             processingError: row.processing_error,
             modelMetadata: typeof row.model_metadata === 'string' ? JSON.parse(row.model_metadata || '{}') : (row.model_metadata || {}),
             translations: mergedTrans,
+            visualFingerprint: effectiveVisualFp,
             orderIndex: row.order_index ?? 0
           }
         }, { upsert: true });

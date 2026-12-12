@@ -711,26 +711,79 @@ export const api = {
     return { ...json.data, id: String(json.data.id || json.data._id || '') };
   },
 
-  async createArtifact(artifact: Partial<Artifact>): Promise<Artifact> {
+  async _parseArtifactMutationResponse(
+    res: Response,
+    networkErrorMsg: string,
+    fallbackErrorMsg: string
+  ): Promise<Artifact> {
+    const json = await safeJson(res, networkErrorMsg);
+    if (!json.success) {
+      const err: any = new Error(json.message || fallbackErrorMsg);
+      if (json.duplicateDetected && json.data) {
+        err.duplicateDetected = true;
+        err.duplicateResult = json.data;
+      }
+      throw err;
+    }
+    return { ...json.data, id: String(json.data.id || json.data._id || '') };
+  },
+
+  async createArtifact(artifact: Partial<Artifact> & { forceCreateDuplicate?: boolean }): Promise<Artifact> {
     const res = await fetch(`${API_BASE}/artifacts`, {
       method: 'POST',
       headers: getAuthHeaders(true),
       body: JSON.stringify(artifact)
     });
-    const json = await safeJson(res, 'Lỗi kết nối khi tạo hiện vật mới');
-    if (!json.success) throw new Error(json.message || 'Lỗi tạo hiện vật mới');
-    return { ...json.data, id: String(json.data.id || json.data._id || '') };
+    return api._parseArtifactMutationResponse(res, 'Lỗi kết nối khi tạo hiện vật mới', 'Lỗi tạo hiện vật mới');
   },
 
-  async updateArtifact(id: string, patch: Partial<Artifact>): Promise<Artifact> {
+  async checkArtifactDuplicate(imageUrl: string, excludeArtifactId?: string): Promise<import('../types').ArtifactDuplicateCheckResult> {
+    const res = await fetch(`${API_BASE}/artifacts/check-duplicate`, {
+      method: 'POST',
+      headers: getAuthHeaders(true),
+      body: JSON.stringify({ imageUrl, excludeArtifactId })
+    });
+    const json = await safeJson(res, 'Lỗi kết nối khi kiểm tra trùng lặp hình ảnh AI');
+    if (!json.success) throw new Error(json.message || 'Lỗi kiểm tra trùng lặp hình ảnh AI');
+    return json.data;
+  },
+
+  async getArtifactFingerprintStatus(): Promise<import('../types').ArtifactFingerprintStatus> {
+    const res = await fetch(`${API_BASE}/artifacts/fingerprint-status`, {
+      headers: getAuthHeaders()
+    });
+    const json = await safeJson(res, 'Lỗi kiểm tra trạng thái dấu vân tay AI');
+    if (!json.success) throw new Error(json.message || 'Lỗi kiểm tra trạng thái dấu vân tay AI');
+    return json.data;
+  },
+
+  async reindexArtifactFingerprints(): Promise<{
+    total: number;
+    alreadyIndexed: number;
+    newlyIndexed: number;
+    failed: number;
+    indexed?: number;
+    multiAngleReady?: number;
+    missing?: number;
+    withoutImage?: number;
+    isBackfillRunning?: boolean;
+  }> {
+    const res = await fetch(`${API_BASE}/artifacts/reindex-fingerprints`, {
+      method: 'POST',
+      headers: getAuthHeaders(true)
+    });
+    const json = await safeJson(res, 'Lỗi đồng bộ vector ảnh');
+    if (!json.success) throw new Error(json.message || 'Lỗi đồng bộ vector ảnh');
+    return json.data;
+  },
+
+  async updateArtifact(id: string, patch: Partial<Artifact> & { forceCreateDuplicate?: boolean }): Promise<Artifact> {
     const res = await fetch(`${API_BASE}/artifacts/${id}`, {
       method: 'PUT',
       headers: getAuthHeaders(true),
       body: JSON.stringify(patch)
     });
-    const json = await safeJson(res, 'Lỗi kết nối khi cập nhật hiện vật');
-    if (!json.success) throw new Error(json.message || 'Lỗi cập nhật hiện vật');
-    return { ...json.data, id: String(json.data.id || json.data._id || '') };
+    return api._parseArtifactMutationResponse(res, 'Lỗi kết nối khi cập nhật hiện vật', 'Lỗi cập nhật hiện vật');
   },
 
   async deleteArtifact(id: string): Promise<void> {

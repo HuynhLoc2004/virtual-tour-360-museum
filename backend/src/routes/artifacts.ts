@@ -13,6 +13,13 @@ import { enqueue3DReconstruction } from '../services/artifact3dQueue.js';
 import { getTripoSRUrl, setTripoSRUrl, pingTripoSR } from '../services/triposrClient.js';
 import { pgPool, logAudit } from '../db/postgres.js';
 import { pgUpsertArtifact, pgDeleteArtifact } from '../db/syncEngine.js';
+import {
+  collectArtifactExtraImageUrls,
+  detectDuplicateArtifact,
+  getFingerprintBackfillStatus,
+  indexArtifactVisualFingerprint,
+  runFingerprintBackfill
+} from '../services/artifactVisualDedup.js';
 
 export const artifactsRouter = Router();
 
@@ -124,6 +131,11 @@ export function normalizeArtifactData(art: any): any {
 
   if (parsed._id && !parsed.id) {
     parsed.id = parsed._id.toString();
+  }
+
+  // Không trả vector 512 chiều nặng ra API danh sách/chi tiết công khai
+  if ('visualFingerprint' in parsed) {
+    delete parsed.visualFingerprint;
   }
 
   return parsed;
@@ -244,7 +256,7 @@ artifactsRouter.get('/', async (req: Request, res: Response) => {
           { period: { $regex: q, $options: 'i' } }
         ];
       }
-      const items = await ArtifactModel.find(filter).sort({ orderIndex: 1, createdAt: -1 }).lean();
+      const items = await ArtifactModel.find(filter, { 'visualFingerprint.clipEmbedding': 0 }).sort({ orderIndex: 1, createdAt: -1 }).lean();
       formatted = items.map((item: any) => normalizeArtifactData(item));
     }
 
@@ -309,6 +321,19 @@ artifactsRouter.post('/colab-tunnel', async (req: Request, res: Response) => {
     });
   } catch (err: any) {
     res.status(400).json({ success: false, message: err.message || 'Lỗi cập nhật Colab Tunnel' });
+  }
+});
+
+/**
+ * GET /api/artifacts/fingerprint-status
+ * Thống kê trạng thái đồng bộ dấu vân tay thị giác AI (CLIP 512D) cho kho hiện vật
+ */
+artifactsRouter.get('/fingerprint-status', async (_req: Request, res: Response) => {
+  try {
+    const status = await getFingerprintBackfillStatus();
+    res.json({ success: true, data: status });
+  } catch (err: any) {
+    res.status(500).json({ success: false, message: 'Lỗi kiểm tra trạng thái dấu vân tay AI: ' + (err?.message || '') });
   }
 });
 
@@ -404,15 +429,59 @@ artifactsRouter.get('/:id', async (req: Request, res: Response) => {
 });
 
 /**
+ * POST /api/artifacts/check-duplicate
+ * Kiểm tra trùng lặp hiện vật theo nội dung hình ảnh AI (SHA-256 + Rembg + dHash/pHash + HSV + CLIP 512D)
+ */
+artifactsRouter.post('/check-duplicate', async (req: Request, res: Response) => {
+  try {
+    const { imageUrl, excludeArtifactId } = req.body || {};
+    if (!imageUrl || typeof imageUrl !== 'string') {
+      return res.status(400).json({ success: false, message: 'Thiếu đường dẫn hình ảnh để kiểm tra trùng lặp' });
+    }
+
+    const dupRes = await detectDuplicateArtifact(imageUrl, {
+      excludeArtifactId: typeof excludeArtifactId === 'string' ? excludeArtifactId : undefined
+    });
+    const { probeFingerprint: _omit, ...publicResult } = dupRes;
+    res.json({ success: true, data: publicResult });
+  } catch (err: any) {
+    console.warn('[Artifact Check-Duplicate Warning]:', err?.message || err);
+    res.status(500).json({
+      success: false,
+      message: 'Không thể phân tích trùng lặp hình ảnh: ' + (err?.message || 'Lỗi máy chủ')
+    });
+  }
+});
+
+/**
+ * POST /api/artifacts/reindex-fingerprints
+ * Lập chỉ mục vector AI CLIP 512D cho các hiện vật chưa có dấu vân tay
+ */
+artifactsRouter.post('/reindex-fingerprints', async (_req: Request, res: Response) => {
+  try {
+    const stats = await runFingerprintBackfill(1000);
+    const status = await getFingerprintBackfillStatus();
+    res.json({
+      success: true,
+      message: `Đã đồng bộ dấu vân tay AI cho ${stats.newlyIndexed} hiện vật (${status.multiAngleReady}/${status.total} hoàn chỉnh đa góc).`,
+      data: { ...stats, ...status }
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, message: 'Lỗi đồng bộ vector ảnh: ' + (err?.message || '') });
+  }
+});
+
+/**
  * POST /api/artifacts
- * Tạo mới một hiện vật (Đồng bộ MongoDB thật & xóa cache ngay)
+ * Tạo mới một hiện vật (Có kiểm duyệt chống trùng ảnh AI 4.0, đồng bộ MongoDB & PostgreSQL)
  */
 artifactsRouter.post('/', async (req: Request, res: Response) => {
   try {
     const {
       name, code, category, period, origin, description, dimensions,
       images, thumbnailUrl, originalPhotoUrl, anglePhotos,
-      model3dUrl, audioNarrationUrl, voiceLanguage, roomId, roomCode, topicId
+      model3dUrl, audioNarrationUrl, voiceLanguage, roomId, roomCode, topicId,
+      forceCreateDuplicate
     } = req.body;
     const cleanName = String(name || '').trim();
     const cleanCode = String(code || '').trim().toUpperCase().replace(/\s+/g, '');
@@ -437,6 +506,41 @@ artifactsRouter.post('/', async (req: Request, res: Response) => {
       return res.status(400).json({ success: false, message: `Mã hiện vật "${cleanCode}" đã tồn tại trên hệ thống` });
     }
 
+    // Kiểm duyệt trùng lặp theo nội dung hình ảnh AI 4.0 (không dựa vào ID/tên file)
+    const primaryImg =
+      (typeof originalPhotoUrl === 'string' && originalPhotoUrl) ||
+      (Array.isArray(images) && images[0]) ||
+      (typeof thumbnailUrl === 'string' && thumbnailUrl) ||
+      '';
+
+    let computedFingerprint: any = undefined;
+    if (primaryImg) {
+      try {
+        const dupRes = await detectDuplicateArtifact(primaryImg);
+        if (dupRes.probeFingerprint) {
+          const { variantProbes: _vp, ...cleanFp } = dupRes.probeFingerprint;
+          computedFingerprint = cleanFp;
+        }
+        if (dupRes.hasDuplicate && forceCreateDuplicate !== true) {
+          const { probeFingerprint: _omit, ...publicResult } = dupRes;
+          const topMatch = dupRes.matches[0];
+          console.warn(
+            `[VisualDedup] BLOCKED POST /api/artifacts (409) code=${cleanCode}: trùng ${topMatch?.similarityPct ?? '?'}% với ${topMatch?.code ?? '?'}`
+          );
+          return res.status(409).json({
+            success: false,
+            duplicateDetected: true,
+            message: topMatch
+              ? `Phát hiện hình ảnh giống ${topMatch.similarityPct}% với hiện vật "${topMatch.name}" (${topMatch.code}) đã tồn tại!`
+              : 'Phát hiện hình ảnh hiện vật đã tồn tại trên hệ thống!',
+            data: publicResult
+          });
+        }
+      } catch (dedupErr: any) {
+        console.warn('[Artifact Create Dedup Warning]:', dedupErr?.message || dedupErr);
+      }
+    }
+
     const _id = new mongoose.Types.ObjectId();
     const created = await ArtifactModel.create({
       _id,
@@ -458,6 +562,7 @@ artifactsRouter.post('/', async (req: Request, res: Response) => {
       model3dUrl: model3dUrl || '',
       audioNarrationUrl: audioNarrationUrl || '',
       voiceLanguage: voiceLanguage || 'vi',
+      visualFingerprint: computedFingerprint || {},
       status: 'active',
       processingStatus: 'idle'
     });
@@ -474,13 +579,34 @@ artifactsRouter.post('/', async (req: Request, res: Response) => {
 
     // Đồng bộ lập tức sang PostgreSQL Primary
     await pgUpsertArtifact(created.toObject ? created.toObject() : created);
-    await logAudit('CREATE_ARTIFACT', 'artifacts', { details: { id: created.id, code: created.code, name: created.name } });
+    await logAudit('CREATE_ARTIFACT', 'artifacts', {
+      details: {
+        id: created.id,
+        code: created.code,
+        name: created.name,
+        forceCreateDuplicate: Boolean(forceCreateDuplicate)
+      }
+    });
+
+    const extraUrls = primaryImg
+      ? collectArtifactExtraImageUrls(
+          { originalPhotoUrl, images, thumbnailUrl, anglePhotos },
+          primaryImg
+        )
+      : [];
+    console.log(
+      `[VisualDedup] SAVED POST /api/artifacts code=${created.code}: CLIP=${computedFingerprint?.embeddingDim || 0}D, extraAngles=${extraUrls.length}, forceOverride=${Boolean(forceCreateDuplicate)}`
+    );
+    if (primaryImg && (!computedFingerprint?.clipEmbedding?.length || extraUrls.length > 0)) {
+      indexArtifactVisualFingerprint(created.id, created.code, primaryImg, extraUrls).catch(() => {});
+    }
 
     // Xóa cache danh sách để phản ánh dữ liệu mới lập tức
     await cacheDelPattern('artifacts:*');
 
-    broadcastRealtimeEvent('artifacts_updated', { action: 'create', artifact: created });
-    res.status(201).json({ success: true, data: created });
+    const normalizedCreated = normalizeArtifactData(created.toObject ? created.toObject() : created);
+    broadcastRealtimeEvent('artifacts_updated', { action: 'create', artifact: normalizedCreated });
+    res.status(201).json({ success: true, data: normalizedCreated });
   } catch (err: any) {
     res.status(500).json({ success: false, message: 'Lỗi tạo hiện vật: ' + err.message });
   }
@@ -549,6 +675,46 @@ artifactsRouter.put('/:id', async (req: Request, res: Response) => {
       }
     }
 
+    const forceUpdateDuplicate = Boolean(req.body.forceCreateDuplicate);
+    delete req.body.visualFingerprint;
+    delete req.body.forceCreateDuplicate;
+    const hadImageChange = Boolean(req.body.images || req.body.originalPhotoUrl || req.body.thumbnailUrl || req.body.anglePhotos);
+
+    // Nếu thay đổi ảnh chính khi cập nhật, kiểm tra chống trùng với các hiện vật KHÁC trong kho
+    if (hadImageChange && !forceUpdateDuplicate) {
+      const candidateImg =
+        (typeof req.body.originalPhotoUrl === 'string' && !req.body.originalPhotoUrl.includes('isolated_') && req.body.originalPhotoUrl) ||
+        (Array.isArray(req.body.images) && req.body.images[0]) ||
+        (typeof req.body.thumbnailUrl === 'string' && !req.body.thumbnailUrl.includes('isolated_') && req.body.thumbnailUrl) ||
+        '';
+      if (candidateImg) {
+        const prevDoc = await ArtifactModel.findOne(query, { originalPhotoUrl: 1, images: 1, thumbnailUrl: 1 }).lean();
+        const prevPrimary = prevDoc ? ((prevDoc as any).originalPhotoUrl || (prevDoc as any).images?.[0] || (prevDoc as any).thumbnailUrl || '') : '';
+        if (candidateImg !== prevPrimary) {
+          try {
+            const dupRes = await detectDuplicateArtifact(candidateImg, { excludeArtifactId: id });
+            if (dupRes.hasDuplicate) {
+              const { probeFingerprint: _omit, ...publicResult } = dupRes;
+              const topMatch = dupRes.matches[0];
+              console.warn(
+                `[VisualDedup] BLOCKED PUT /api/artifacts/${id} (409): ảnh mới trùng ${topMatch?.similarityPct ?? '?'}% với ${topMatch?.code ?? '?'}`
+              );
+              return res.status(409).json({
+                success: false,
+                duplicateDetected: true,
+                message: topMatch
+                  ? `Ảnh mới trùng khớp ${topMatch.similarityPct}% với hiện vật khác "${topMatch.name}" (${topMatch.code})!`
+                  : 'Ảnh cập nhật trùng với hiện vật khác đã tồn tại!',
+                data: publicResult
+              });
+            }
+          } catch (updDedupErr: any) {
+            console.warn('[Artifact Update Dedup Warning]:', updDedupErr?.message || updDedupErr);
+          }
+        }
+      }
+    }
+
     let updated = await ArtifactModel.findOneAndUpdate(query, { $set: req.body }, { returnDocument: 'after' });
 
     // Nếu chưa có trong MongoDB (do trước đây chỉ lưu ở PostgreSQL), nạp và đồng bộ vào MongoDB
@@ -599,6 +765,13 @@ artifactsRouter.put('/:id', async (req: Request, res: Response) => {
     ]);
 
     const normalizedResult = normalizeArtifactData(updated.toObject ? updated.toObject() : updated);
+    if (hadImageChange) {
+      const nextPrimary = normalizedResult.originalPhotoUrl || normalizedResult.images?.[0] || normalizedResult.thumbnailUrl;
+      if (nextPrimary) {
+        const nextExtras = collectArtifactExtraImageUrls(normalizedResult, nextPrimary);
+        indexArtifactVisualFingerprint(normalizedResult.id, normalizedResult.code, nextPrimary, nextExtras).catch(() => {});
+      }
+    }
     broadcastRealtimeEvent('artifacts_updated', { action: 'update', artifact: normalizedResult });
     res.json({ success: true, data: normalizedResult });
   } catch (err: any) {
@@ -1093,6 +1266,19 @@ artifactsRouter.post('/:id/generate-3d', async (req: Request, res: Response) => 
 });
 
 /**
+ * GET /api/artifacts/fingerprint-status
+ * Thống kê trạng thái đồng bộ dấu vân tay thị giác AI (CLIP 512D) cho kho hiện vật
+ */
+artifactsRouter.get('/fingerprint-status', async (_req: Request, res: Response) => {
+  try {
+    const status = await getFingerprintBackfillStatus();
+    res.json({ success: true, data: status });
+  } catch (err: any) {
+    res.status(500).json({ success: false, message: 'Lỗi kiểm tra trạng thái dấu vân tay AI: ' + (err?.message || '') });
+  }
+});
+
+/**
  * GET /api/artifacts/:id/3d-status
  * Tra cứu tiến độ tạo mô hình 3D của hiện vật
  */
@@ -1131,6 +1317,19 @@ artifactsRouter.get('/:id/3d-status', async (req: Request, res: Response) => {
     });
   } catch (err: any) {
     res.status(500).json({ success: false, message: 'Lỗi kiểm tra trạng thái 3D: ' + err.message });
+  }
+});
+
+/**
+ * GET /api/artifacts/fingerprint-status
+ * Thống kê trạng thái đồng bộ dấu vân tay thị giác AI (CLIP 512D) cho kho hiện vật
+ */
+artifactsRouter.get('/fingerprint-status', async (_req: Request, res: Response) => {
+  try {
+    const status = await getFingerprintBackfillStatus();
+    res.json({ success: true, data: status });
+  } catch (err: any) {
+    res.status(500).json({ success: false, message: 'Lỗi kiểm tra trạng thái dấu vân tay AI: ' + (err?.message || '') });
   }
 });
 

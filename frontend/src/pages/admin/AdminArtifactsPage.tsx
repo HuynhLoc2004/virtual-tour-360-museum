@@ -44,7 +44,7 @@ import {
   Server
 } from 'lucide-react';
 import { api, API_ROOT } from '../../services/api';
-import { Artifact, LanguageItem, MuseumRoom, TopicItem } from '../../types';
+import { Artifact, ArtifactDuplicateCheckResult, ArtifactFingerprintStatus, LanguageItem, MuseumRoom, TopicItem } from '../../types';
 import { TopicManagementModal } from '../../components/TopicManagementModal';
 import { Turntable360Viewer } from '../../components/Turntable360Viewer';
 import { Pagination } from '../../components/Pagination';
@@ -92,6 +92,11 @@ export const AdminArtifactsPage: React.FC = () => {
   const [isUploadingImage, setIsUploadingImage] = useState(false);
   const [isIsolatingImage, setIsIsolatingImage] = useState(false);
   const [isolatingArtId, setIsolatingArtId] = useState<string | null>(null);
+  const [isCheckingDuplicate, setIsCheckingDuplicate] = useState(false);
+  const [duplicateCheckResult, setDuplicateCheckResult] = useState<ArtifactDuplicateCheckResult | null>(null);
+  const [forceCreateDuplicate, setForceCreateDuplicate] = useState(false);
+  const [fingerprintStatus, setFingerprintStatus] = useState<ArtifactFingerprintStatus | null>(null);
+  const [isReindexingFingerprints, setIsReindexingFingerprints] = useState(false);
 
   const [isViewerModalOpen, setIsViewerModalOpen] = useState(false);
   const [activeViewerArtifact, setActiveViewerArtifact] = useState<Artifact | null>(null);
@@ -191,12 +196,51 @@ export const AdminArtifactsPage: React.FC = () => {
     }
   };
 
+  const fetchFingerprintStatus = async () => {
+    try {
+      const st = await api.getArtifactFingerprintStatus();
+      setFingerprintStatus(st);
+    } catch {}
+  };
+
+  const handleReindexFingerprints = async () => {
+    if (isReindexingFingerprints) return;
+    try {
+      setIsReindexingFingerprints(true);
+      const res = await api.reindexArtifactFingerprints();
+      const readyCount = res.multiAngleReady ?? res.alreadyIndexed + res.newlyIndexed;
+      setFingerprintStatus({
+        total: res.total,
+        indexed: res.indexed ?? readyCount,
+        multiAngleReady: readyCount,
+        missing: res.missing ?? res.failed ?? 0,
+        withoutImage: res.withoutImage ?? 0,
+        isBackfillRunning: false
+      });
+      showToast(
+        `Đã cập nhật chỉ mục đối chiếu cho ${readyCount}/${res.total} hiện vật${res.newlyIndexed > 0 ? ` (+${res.newlyIndexed} mới)` : ''}.`,
+        'success'
+      );
+    } catch (err: any) {
+      showToast(err.message || 'Không thể cập nhật chỉ mục hiện vật', 'error');
+    } finally {
+      setIsReindexingFingerprints(false);
+    }
+  };
+
   useEffect(() => {
     fetchArtifacts();
     fetchLanguages();
     fetchRooms();
     fetchTopics();
+    fetchFingerprintStatus();
   }, []);
+
+  useEffect(() => {
+    if (!fingerprintStatus?.isBackfillRunning) return;
+    const timer = setInterval(fetchFingerprintStatus, 4000);
+    return () => clearInterval(timer);
+  }, [fingerprintStatus?.isBackfillRunning]);
 
   // Lắng nghe phím Escape để đóng nhanh các modal
   useEffect(() => {
@@ -331,6 +375,53 @@ export const AdminArtifactsPage: React.FC = () => {
   const withAudioCount = artifacts.filter((a) => !!a.audioNarrationUrl || (a.translations && Object.values(a.translations).some((t) => !!t.audioNarrationUrl))).length;
   const withQrCount = artifacts.filter((a) => !!a.qrCodeUrl).length;
 
+  const formatDuplicateReason = (m: ArtifactDuplicateCheckResult['matches'][number]) => {
+    const hasAngle = m.reasons?.some((r) => r.includes('góc chụp #'));
+    const angleNote = hasAngle ? ' (khớp ảnh góc chụp phụ)' : '';
+    if (m.metrics?.sha256Match) {
+      return `Tệp ảnh trùng khớp nguyên bản với hồ sơ đã lưu${angleNote}`;
+    }
+    const normReason = m.reasons?.find((r) => r.includes('chuẩn hóa'));
+    if (normReason) {
+      const cleanNorm = normReason.replace(/^Phát hiện trùng khớp sau khi tự động chuẩn hóa\s*/i, '');
+      return `Ảnh trùng khớp dù đã ${cleanNorm}${angleNote}`;
+    }
+    if (m.matchLevel === 'exact') return `Hình ảnh trùng khớp trực tiếp với ảnh đã lưu trong kho${angleNote}`;
+    if (m.matchLevel === 'high') return `Cấu trúc và hoa văn khớp với cùng một hiện vật${angleNote}`;
+    return `Kiểu dáng và chất liệu có độ tương đồng cao${angleNote}`;
+  };
+
+  const runDuplicateVisualCheck = async (imageUrl: string, excludeId?: string) => {
+    if (!imageUrl) {
+      setDuplicateCheckResult(null);
+      setForceCreateDuplicate(false);
+      return;
+    }
+    try {
+      setIsCheckingDuplicate(true);
+      setForceCreateDuplicate(false);
+      const res = await api.checkArtifactDuplicate(imageUrl, excludeId);
+      setDuplicateCheckResult(res);
+      if (res.hasDuplicate && res.matches.length > 0) {
+        const top = res.matches[0];
+        showToast(
+          `Ảnh trùng khớp ${top.similarityPct}% với "${top.name}" (${top.code}). Vui lòng kiểm tra trước khi lưu.`,
+          'warning'
+        );
+      } else if (res.hasSimilar && res.matches.length > 0) {
+        const top = res.matches[0];
+        showToast(
+          `Tìm thấy hiện vật có kiểu dáng tương đồng (${top.similarityPct}%) với "${top.name}" (${top.code}).`,
+          'info'
+        );
+      }
+    } catch (err: any) {
+      console.warn('[VisualDedup Check Warning]:', err?.message || err);
+    } finally {
+      setIsCheckingDuplicate(false);
+    }
+  };
+
   const handleCreateNew = () => {
     setAutoGenerate3D(true);
     setEditFormErrors({});
@@ -340,6 +431,8 @@ export const AdminArtifactsPage: React.FC = () => {
       setIsEditModalOpen(true);
       return;
     }
+    setDuplicateCheckResult(null);
+    setForceCreateDuplicate(false);
     setEditingArtifact({
       code: `HV-${100 + Math.floor(Math.random() * 900)}`,
       name: '',
@@ -368,6 +461,8 @@ export const AdminArtifactsPage: React.FC = () => {
     setAutoGenerate3D(!artifact.model3dUrl);
     setEditFormErrors({});
     setIsCustomPeriod(false);
+    setDuplicateCheckResult(null);
+    setForceCreateDuplicate(false);
     setEditingArtifact({ ...artifact, id: targetId });
     setIsEditModalOpen(true);
   };
@@ -522,14 +617,31 @@ export const AdminArtifactsPage: React.FC = () => {
       dimensions: dimVal
     };
 
+    if (duplicateCheckResult?.hasDuplicate && !forceCreateDuplicate) {
+      const top = duplicateCheckResult.matches[0];
+      showToast(
+        top
+          ? `Ảnh hiện vật bị trùng ${top.similarityPct}% với "${top.name}" (${top.code}). Hãy mở hiện vật đã có hoặc tích xác nhận bên dưới cảnh báo!`
+          : 'Phát hiện hiện vật trùng lặp hình ảnh. Vui lòng đối chiếu trước khi lưu!',
+        'warning'
+      );
+      return;
+    }
+
     try {
       setIsSaving(true);
       let savedArtifact: Artifact;
       if (normalizedArtifact.id) {
-        savedArtifact = await api.updateArtifact(normalizedArtifact.id, normalizedArtifact);
+        savedArtifact = await api.updateArtifact(normalizedArtifact.id, {
+          ...normalizedArtifact,
+          forceCreateDuplicate
+        });
         showToast('Đã cập nhật hồ sơ hiện vật thành công!', 'success');
       } else {
-        savedArtifact = await api.createArtifact(normalizedArtifact);
+        savedArtifact = await api.createArtifact({
+          ...normalizedArtifact,
+          forceCreateDuplicate
+        });
         showToast('Đã thêm hồ sơ hiện vật mới vào sổ lưu trữ di sản!', 'success');
       }
 
@@ -560,9 +672,15 @@ export const AdminArtifactsPage: React.FC = () => {
 
       setIsEditModalOpen(false);
       setEditingArtifact(null);
+      setDuplicateCheckResult(null);
+      setForceCreateDuplicate(false);
       fetchArtifacts();
       window.dispatchEvent(new CustomEvent('museum:artifacts_updated'));
     } catch (err: any) {
+      if (err?.duplicateDetected && err?.duplicateResult) {
+        setDuplicateCheckResult(err.duplicateResult);
+        setForceCreateDuplicate(false);
+      }
       showToast(err.message || 'Lỗi lưu thông tin hiện vật', 'error');
     } finally {
       setIsSaving(false);
@@ -576,16 +694,21 @@ export const AdminArtifactsPage: React.FC = () => {
     try {
       const res = await api.uploadArtifactImage(file);
       const url = res.url;
+      const hadAny = Boolean(editingArtifact?.images?.length || editingArtifact?.thumbnailUrl);
       setEditingArtifact((prev) => {
         if (!prev) return prev;
         const newImages = prev.images ? [...prev.images, url] : [url];
         return {
           ...prev,
           images: newImages,
-          thumbnailUrl: prev.thumbnailUrl || url
+          thumbnailUrl: prev.thumbnailUrl || url,
+          originalPhotoUrl: prev.originalPhotoUrl || url
         };
       });
       showToast('Đã tải ảnh tư liệu hiện vật thành công', 'success');
+      if (!hadAny) {
+        runDuplicateVisualCheck(url, editingArtifact?.id);
+      }
     } catch (err: any) {
       showToast(err.message || 'Lỗi tải ảnh hiện vật', 'error');
     }
@@ -628,6 +751,9 @@ export const AdminArtifactsPage: React.FC = () => {
         }
       });
       showToast('Đã tải ảnh tư liệu thành công', 'success');
+      if (slot === 0) {
+        runDuplicateVisualCheck(url, editingArtifact?.id);
+      }
     } catch (err: any) {
       showToast(err.message || 'Lỗi tải ảnh hiện vật', 'error');
     } finally {
@@ -652,6 +778,7 @@ export const AdminArtifactsPage: React.FC = () => {
         }
       }
 
+      const hadPrimary = Boolean(editingArtifact?.images?.length || editingArtifact?.thumbnailUrl || editingArtifact?.originalPhotoUrl);
       setEditingArtifact((prev) => {
         if (!prev) return prev;
         const currentImgs = [...(prev.images || [])];
@@ -664,6 +791,9 @@ export const AdminArtifactsPage: React.FC = () => {
         };
       });
       showToast(`Đã tải lên thành công ${newUrls.length} ảnh tư liệu!`, 'success');
+      if (!hadPrimary && newUrls[0]) {
+        runDuplicateVisualCheck(newUrls[0], editingArtifact?.id);
+      }
     } catch (err: any) {
       showToast(err.message || 'Lỗi tải ảnh tư liệu', 'error');
     } finally {
@@ -673,6 +803,7 @@ export const AdminArtifactsPage: React.FC = () => {
   };
 
   const handleSetPrimaryImage = (index: number) => {
+    const chosenUrl = editingArtifact?.images?.[index];
     setEditingArtifact((prev) => {
       if (!prev || !prev.images || prev.images.length <= index) return prev;
       const imgs = [...prev.images];
@@ -686,9 +817,14 @@ export const AdminArtifactsPage: React.FC = () => {
       };
     });
     showToast('Đã đặt làm ảnh đại diện chính', 'info');
+    if (chosenUrl) {
+      runDuplicateVisualCheck(chosenUrl, editingArtifact?.id);
+    }
   };
 
   const handleDeleteImage = (index: number) => {
+    const remaining = [...(editingArtifact?.images || [])];
+    remaining.splice(index, 1);
     setEditingArtifact((prev) => {
       if (!prev || !prev.images) return prev;
       const next = [...prev.images];
@@ -700,6 +836,12 @@ export const AdminArtifactsPage: React.FC = () => {
         originalPhotoUrl: next[0] || ''
       };
     });
+    if (remaining.length === 0) {
+      setDuplicateCheckResult(null);
+      setForceCreateDuplicate(false);
+    } else if (index === 0 && remaining[0]) {
+      runDuplicateVisualCheck(remaining[0], editingArtifact?.id);
+    }
   };
 
   const handleIsolateFrontImage = async () => {
@@ -1635,7 +1777,41 @@ export const AdminArtifactsPage: React.FC = () => {
             <button
               type="button"
               className="btn btn-secondary btn-sm"
-              onClick={fetchArtifacts}
+              onClick={handleReindexFingerprints}
+              disabled={isReindexingFingerprints}
+              title="Kiểm tra và cập nhật chỉ mục hình ảnh đối chiếu cho toàn bộ kho hiện vật"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 6,
+                ...(fingerprintStatus && fingerprintStatus.missing > 0
+                  ? { borderColor: 'rgba(245, 158, 11, 0.45)', color: '#FBBF24' }
+                  : {})
+              }}
+            >
+              {isReindexingFingerprints || fingerprintStatus?.isBackfillRunning ? (
+                <Loader2 size={14} className="spin" />
+              ) : fingerprintStatus && fingerprintStatus.missing > 0 ? (
+                <AlertCircle size={14} style={{ color: '#FBBF24' }} />
+              ) : (
+                <CheckCircle2 size={14} style={{ color: '#10B981' }} />
+              )}
+              <span>
+                {isReindexingFingerprints || fingerprintStatus?.isBackfillRunning
+                  ? 'Đang lập chỉ mục...'
+                  : fingerprintStatus
+                    ? `Chỉ mục ảnh (${fingerprintStatus.multiAngleReady}/${fingerprintStatus.total})`
+                    : 'Cập nhật chỉ mục ảnh'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => {
+                fetchArtifacts();
+                fetchFingerprintStatus();
+              }}
               disabled={loading}
               style={{ display: 'flex', alignItems: 'center', gap: 6 }}
             >
@@ -2881,6 +3057,212 @@ export const AdminArtifactsPage: React.FC = () => {
                         onChange={handleMultiMainImageUpload}
                       />
                     </label>
+                  )}
+
+                  {/* Khối đối chiếu hình ảnh với kho lưu trữ hiện vật */}
+                  {(isCheckingDuplicate || duplicateCheckResult || (editingArtifact?.images && editingArtifact.images.length > 0 && !editingArtifact.id)) && (
+                    <div
+                      style={{
+                        marginTop: 10,
+                        padding: '10px 14px',
+                        borderRadius: 'var(--radius-sm, 6px)',
+                        border: isCheckingDuplicate
+                          ? '1px solid var(--border-color)'
+                          : duplicateCheckResult?.hasDuplicate
+                            ? '1px solid rgba(239, 68, 68, 0.38)'
+                            : duplicateCheckResult?.hasSimilar
+                              ? '1px solid rgba(245, 158, 11, 0.38)'
+                              : duplicateCheckResult
+                                ? '1px solid rgba(16, 185, 129, 0.3)'
+                                : '1px solid var(--border-color)',
+                        background: isCheckingDuplicate
+                          ? 'var(--bg-subtle)'
+                          : duplicateCheckResult?.hasDuplicate
+                            ? 'rgba(185, 28, 28, 0.06)'
+                            : duplicateCheckResult?.hasSimilar
+                              ? 'rgba(180, 83, 9, 0.06)'
+                              : duplicateCheckResult
+                                ? 'rgba(16, 185, 129, 0.05)'
+                                : 'var(--bg-subtle)'
+                      }}
+                    >
+                      {isCheckingDuplicate ? (
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 9, fontSize: '12.5px', color: 'var(--text-muted)' }}>
+                          <Loader2 size={15} className="spin" style={{ color: 'var(--accent-gold)', flexShrink: 0 }} />
+                          <span>Đang đối chiếu hình ảnh với kho lưu trữ hiện vật...</span>
+                        </div>
+                      ) : duplicateCheckResult && duplicateCheckResult.matches.length > 0 ? (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                          <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10 }}>
+                            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
+                              <AlertCircle
+                                size={16}
+                                style={{
+                                  color: duplicateCheckResult.hasDuplicate ? '#F87171' : '#FBBF24',
+                                  flexShrink: 0,
+                                  marginTop: 2
+                                }}
+                              />
+                              <div>
+                                <div style={{ fontSize: '13px', fontWeight: 600, color: duplicateCheckResult.hasDuplicate ? '#FCA5A5' : '#FCD34D' }}>
+                                  {duplicateCheckResult.hasDuplicate
+                                    ? 'Hiện vật này có thể đã tồn tại trong kho'
+                                    : 'Tìm thấy hiện vật có ngoại hình tương tự'}
+                                </div>
+                                <div style={{ fontSize: '11.5px', color: 'var(--text-muted)', marginTop: 2 }}>
+                                  {duplicateCheckResult.hasDuplicate
+                                    ? `Ảnh tải lên trùng khớp ${duplicateCheckResult.matches[0].similarityPct}% với hồ sơ bên dưới — vui lòng kiểm tra trước khi lưu.`
+                                    : `Độ tương đồng ${duplicateCheckResult.matches[0].similarityPct}% — bạn nên đối chiếu nhanh trước khi tạo mới.`}
+                                </div>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-xs"
+                              onClick={() => {
+                                const imgUrl = editingArtifact?.originalPhotoUrl || editingArtifact?.images?.[0] || editingArtifact?.thumbnailUrl;
+                                if (imgUrl) runDuplicateVisualCheck(imgUrl, editingArtifact?.id);
+                              }}
+                              style={{ fontSize: '11px', flexShrink: 0 }}
+                            >
+                              Kiểm tra lại
+                            </button>
+                          </div>
+
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                            {duplicateCheckResult.matches.map((m) => (
+                              <div
+                                key={m.artifactId}
+                                style={{
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  gap: 11,
+                                  padding: '8px 10px',
+                                  borderRadius: 6,
+                                  background: 'rgba(0, 0, 0, 0.22)',
+                                  border: '1px solid var(--border-color)'
+                                }}
+                              >
+                                <img
+                                  src={m.thumbnailUrl ? (m.thumbnailUrl.startsWith('http') ? m.thumbnailUrl : `${API_ROOT}${m.thumbnailUrl}`) : ''}
+                                  alt={m.name}
+                                  style={{ width: 48, height: 48, objectFit: 'cover', borderRadius: 5, background: '#111', flexShrink: 0 }}
+                                />
+                                <div style={{ flex: 1, minWidth: 0 }}>
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                    <span style={{ fontSize: '13px', fontWeight: 600, color: 'var(--heading-color)' }}>{m.name}</span>
+                                    <span style={{ fontSize: '10.5px', padding: '1px 6px', borderRadius: 4, background: 'rgba(212,175,55,0.14)', color: 'var(--accent-gold)', fontWeight: 600 }}>
+                                      {m.code}
+                                    </span>
+                                    {m.roomCode && (
+                                      <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                                        · Phòng {m.roomCode}
+                                      </span>
+                                    )}
+                                    <span style={{
+                                      fontSize: '10.5px',
+                                      fontWeight: 600,
+                                      padding: '1px 7px',
+                                      borderRadius: 999,
+                                      background: m.matchLevel === 'exact' || m.matchLevel === 'high' ? 'rgba(239, 68, 68, 0.16)' : 'rgba(245, 158, 11, 0.16)',
+                                      color: m.matchLevel === 'exact' || m.matchLevel === 'high' ? '#FCA5A5' : '#FCD34D'
+                                    }}>
+                                      {m.matchLevel === 'exact' || m.matchLevel === 'high' ? `Trùng ${m.similarityPct}%` : `Tương đồng ${m.similarityPct}%`}
+                                    </span>
+                                  </div>
+                                  <div style={{ fontSize: '11.5px', color: 'var(--text-muted)', marginTop: 3 }}>
+                                    {formatDuplicateReason(m)}
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary btn-xs"
+                                  onClick={() => {
+                                    const matchedArt = artifacts.find((a) => String(a.id || (a as any)._id) === m.artifactId || a.code === m.code);
+                                    if (matchedArt) {
+                                      handleEdit(matchedArt);
+                                      showToast(`Đã mở hồ sơ "${matchedArt.name}" (${matchedArt.code}) để bạn kiểm tra.`, 'info');
+                                    }
+                                  }}
+                                  style={{ flexShrink: 0, display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: '11px' }}
+                                >
+                                  <ExternalLink size={11} />
+                                  <span>Xem hồ sơ</span>
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+
+                          <details style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                            <summary style={{ cursor: 'pointer', userSelect: 'none' }}>
+                              Thông số đối chiếu kỹ thuật ({duplicateCheckResult.indexedCatalogCount}/{duplicateCheckResult.totalCatalogCount} hồ sơ · {(duplicateCheckResult.timingMs / 1000).toFixed(2)}s)
+                            </summary>
+                            <div
+                              style={{
+                                marginTop: 6,
+                                padding: '7px 10px',
+                                borderRadius: 5,
+                                background: 'rgba(0, 0, 0, 0.2)',
+                                border: '1px solid var(--border-color)',
+                                display: 'flex',
+                                flexDirection: 'column',
+                                gap: 4
+                              }}
+                            >
+                              {duplicateCheckResult.matches.map((m) => (
+                                <div key={`tech-${m.artifactId}`} style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                                  <strong style={{ color: 'var(--heading-color)' }}>{m.code}:</strong>
+                                  <span>CLIP 512D {m.metrics.clipPct}%</span>
+                                  <span>· dHash {m.metrics.dhashPct}%</span>
+                                  <span>· pHash {m.metrics.phashPct}%</span>
+                                  <span>· Màu HSV {m.metrics.hsvPct}%</span>
+                                  {m.metrics.sha256Match && <span>· SHA-256 100%</span>}
+                                </div>
+                              ))}
+                            </div>
+                          </details>
+
+                          <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', fontSize: '12px', color: 'var(--heading-color)', marginTop: 2 }}>
+                            <input
+                              type="checkbox"
+                              checked={forceCreateDuplicate}
+                              onChange={(e) => setForceCreateDuplicate(e.target.checked)}
+                              style={{ width: 15, height: 15, accentColor: 'var(--accent-gold)', cursor: 'pointer' }}
+                            />
+                            <span>
+                              {editingArtifact?.id
+                                ? 'Xác nhận đây là hiện vật khác, vẫn cập nhật ảnh này'
+                                : 'Xác nhận đây là hiện vật riêng biệt, vẫn tiếp tục tạo mới'}
+                            </span>
+                          </label>
+                        </div>
+                      ) : duplicateCheckResult ? (
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, fontSize: '12px' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: '#6EE7B7' }}>
+                            <CheckCircle2 size={15} style={{ flexShrink: 0 }} />
+                            <span>
+                              Ảnh hợp lệ — Chưa phát hiện hiện vật trùng lặp trong {duplicateCheckResult.indexedCatalogCount} hồ sơ đã lưu.
+                            </span>
+                          </div>
+                        </div>
+                      ) : (
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, fontSize: '12px', color: 'var(--text-muted)' }}>
+                          <span>Đối chiếu hình ảnh với kho lưu trữ hiện vật trước khi lưu</span>
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-xs"
+                            onClick={() => {
+                              const imgUrl = editingArtifact?.originalPhotoUrl || editingArtifact?.images?.[0] || editingArtifact?.thumbnailUrl;
+                              if (imgUrl) runDuplicateVisualCheck(imgUrl, editingArtifact?.id);
+                            }}
+                            style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: '11px' }}
+                          >
+                            <Search size={12} style={{ color: 'var(--accent-gold)' }} />
+                            <span>Đối chiếu ngay</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   )}
                 </div>
 

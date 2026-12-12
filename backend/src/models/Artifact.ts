@@ -10,6 +10,19 @@ export interface IArtifactTranslation {
   audioNarrationUrl?: string;
 }
 
+export interface IArtifactVisualFingerprint {
+  sha256?: string;
+  dhash?: string;
+  phash?: string;
+  hsvHist?: number[];
+  clipEmbedding?: number[];
+  embeddingDim?: number;
+  isolatedForeground?: boolean;
+  sourceImageUrl?: string;
+  updatedAt?: Date;
+  additionalFingerprints?: IArtifactVisualFingerprint[];
+}
+
 export interface IArtifactMetadata {
   vertices?: number;
   faces?: number;
@@ -51,6 +64,7 @@ export interface IArtifact extends Document {
     label: string;
     url: string;
   }>;
+  visualFingerprint?: IArtifactVisualFingerprint;
   orderIndex: number;
   createdAt: Date;
   updatedAt: Date;
@@ -91,6 +105,7 @@ const ArtifactSchema = new Schema<IArtifact>(
       inputImageSha256: { type: String, default: '' }
     },
     translations: { type: Schema.Types.Mixed, default: {} },
+    visualFingerprint: { type: Schema.Types.Mixed, default: {} },
     orderIndex: { type: Number, default: 0 }
   },
   {

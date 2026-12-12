@@ -1,0 +1,8 @@
+User-agent: *
+Allow: /
+Disallow: /admin
+Disallow: /admin-login
+Disallow: /api/
+Disallow: /grafana/
+
+Sitemap: https://museumhcm.duckdns.org/sitemap.xml

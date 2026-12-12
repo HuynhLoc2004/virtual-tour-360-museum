@@ -617,6 +617,53 @@ export interface Artifact {
   updatedAt: string;
 }
 
+export interface ArtifactDuplicateMatch {
+  artifactId: string;
+  code: string;
+  name: string;
+  period: string;
+  category: string;
+  roomCode?: string;
+  thumbnailUrl: string;
+  model3dUrl?: string;
+  matchLevel: 'exact' | 'high' | 'similar';
+  similarityPct: number;
+  metrics: {
+    sha256Match: boolean;
+    clipPct: number;
+    dhashPct: number;
+    phashPct: number;
+    hsvPct: number;
+  };
+  reasons: string[];
+}
+
+export interface ArtifactDuplicateCheckResult {
+  checked: boolean;
+  hasDuplicate: boolean;
+  hasSimilar: boolean;
+  totalCatalogCount: number;
+  indexedCatalogCount: number;
+  timingMs: number;
+  fingerprintSummary: {
+    sha256Short: string;
+    dhash: string;
+    phash: string;
+    embeddingDim: number;
+    isolatedForeground: boolean;
+  };
+  matches: ArtifactDuplicateMatch[];
+}
+
+export interface ArtifactFingerprintStatus {
+  total: number;
+  indexed: number;
+  multiAngleReady: number;
+  missing: number;
+  withoutImage: number;
+  isBackfillRunning: boolean;
+}
+
 export type SpatialDirection = 'front' | 'back' | 'left' | 'right' | 'center';
 
 export interface FloorPlanNode {
