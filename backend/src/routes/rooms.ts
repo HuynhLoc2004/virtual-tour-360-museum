@@ -887,7 +887,9 @@ roomsRouter.delete('/:id/scenes/:sceneId', async (req: Request, res: Response) =
       return res.status(404).json({ success: false, message: 'Không tìm thấy gian phòng này' });
     }
 
-    const existingScenes: any[] = Array.isArray(room.scenes) ? [...room.scenes] : [];
+    const existingScenes: any[] = Array.isArray(room.scenes)
+      ? room.scenes.map((s: any) => (typeof s?.toObject === 'function' ? s.toObject() : { ...s }))
+      : [];
     if (existingScenes.length <= 1) {
       return res.status(400).json({ success: false, message: 'Không thể xóa góc nhìn cuối cùng của phòng' });
     }
@@ -897,14 +899,16 @@ roomsRouter.delete('/:id/scenes/:sceneId', async (req: Request, res: Response) =
       .map((s, idx) => ({
         ...s,
         orderIndex: idx,
-        hotspots: (s.hotspots || []).filter((h: any) => h.targetSceneId !== sceneId)
+        hotspots: (s.hotspots || [])
+          .map((h: any) => (typeof h?.toObject === 'function' ? h.toObject() : { ...h }))
+          .filter((h: any) => h.targetSceneId !== sceneId)
       }));
 
     room.scenes = filtered;
     room.scenesCount = filtered.length;
     if (filtered[0]) {
-      room.panoramaUrl = filtered[0].panoramaUrl;
-      room.thumbnailUrl = filtered[0].thumbnailUrl || filtered[0].panoramaUrl;
+      room.panoramaUrl = filtered[0].panoramaUrl || room.panoramaUrl;
+      room.thumbnailUrl = filtered[0].thumbnailUrl || filtered[0].panoramaUrl || room.thumbnailUrl;
       room.hotspots = filtered[0].hotspots || [];
     }
     room.markModified('scenes');
