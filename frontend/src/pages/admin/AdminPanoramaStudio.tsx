@@ -459,9 +459,8 @@ export const AdminPanoramaStudio: React.FC<AdminPanoramaStudioProps> = ({
           <div
             style={{
               position: 'absolute',
-              top: 14,
-              left: '50%',
-              transform: 'translateX(-50%)',
+              top: 66,
+              left: 14,
               zIndex: 25,
               display: 'flex',
               alignItems: 'center',
@@ -471,7 +470,7 @@ export const AdminPanoramaStudio: React.FC<AdminPanoramaStudioProps> = ({
               padding: '4px 8px',
               borderRadius: 'var(--radius-md, 8px)',
               boxShadow: '0 8px 24px rgba(0, 0, 0, 0.28)',
-              maxWidth: 'calc(100% - 24px)',
+              maxWidth: 'calc(100% - 28px)',
               overflowX: 'auto'
             }}
           >
@@ -809,9 +808,13 @@ export const AdminPanoramaStudio: React.FC<AdminPanoramaStudioProps> = ({
             <span>Quay lại</span>
           </button>
 
-          <div className="studio-header-room-info">
+          <div className="studio-header-room-info" style={{ minWidth: 0, flex: 1 }}>
             <span className="studio-badge-code">{currentRoom.code}</span>
-            <span className="studio-room-title" title={currentRoom.name}>
+            <span
+              className="studio-room-title"
+              title={currentRoom.name}
+              style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}
+            >
               {currentRoom.name}
             </span>
           </div>
@@ -865,9 +868,9 @@ export const AdminPanoramaStudio: React.FC<AdminPanoramaStudioProps> = ({
                   gap: 6
                 }}
               >
-                <div style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--accent-gold)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                  <span>Đang biên tập Multi-Scene ({roomScenes.length} góc)</span>
-                  <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                <div style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--accent-gold)', display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '2px 8px' }}>
+                  <span style={{ whiteSpace: 'nowrap' }}>Đang biên tập Multi-Scene ({roomScenes.length} góc)</span>
+                  <span style={{ fontSize: '11px', color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '100%' }}>
                     {activeScene?.name || roomScenes[0].name}
                   </span>
                 </div>
@@ -920,6 +923,9 @@ export const AdminPanoramaStudio: React.FC<AdminPanoramaStudioProps> = ({
                     const targetRoom = allRooms.find(
                       (r) => r.id === hs.targetRoomId || String(r.id) === String(hs.targetRoomId)
                     );
+                    const targetScene = hs.targetSceneId
+                      ? roomScenes.find((s) => s.id === hs.targetSceneId)
+                      : undefined;
                     return (
                       <div key={hs.id} className="studio-hotspot-item">
                         <div className="studio-hotspot-left">
@@ -936,7 +942,9 @@ export const AdminPanoramaStudio: React.FC<AdminPanoramaStudioProps> = ({
                             </span>
                             <span className="studio-hotspot-sub">
                               {hs.type === 'navigation'
-                                ? `Lối sang: ${targetRoom ? targetRoom.name : 'Chưa gán'}`
+                                ? targetScene
+                                  ? `Góc đứng: ${targetScene.name}`
+                                  : `Lối sang: ${targetRoom ? targetRoom.name : 'Chưa gán'}`
                                 : 'Chú thích hiện vật'}
                             </span>
                           </div>
@@ -952,11 +960,11 @@ export const AdminPanoramaStudio: React.FC<AdminPanoramaStudioProps> = ({
                             <Eye size={12} />
                           </button>
 
-                          {hs.type === 'navigation' && hs.targetRoomId && (
+                          {hs.type === 'navigation' && (hs.targetRoomId || hs.targetSceneId) && (
                             <button
                               type="button"
                               className="studio-icon-btn primary"
-                              title="Đi thử sang phòng này"
+                              title={hs.targetSceneId ? 'Đi thử sang góc đứng này' : 'Đi thử sang phòng này'}
                               onClick={() => handleHotspotClick(hs)}
                             >
                               <ArrowUpRight size={12} />
